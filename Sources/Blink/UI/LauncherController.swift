@@ -12,6 +12,8 @@ final class LauncherController: NSObject {
     private let table = NSTableView()
     private var items: [ResultItem] = []
     private let answerView = AnswerView()
+    private var shell: CardShell!
+    private var isHiding = false
 
     // Answer mode: a model reply is shown instead of the result list.
     private var answering: AIRequest?
@@ -63,10 +65,11 @@ final class LauncherController: NSObject {
     // MARK: - Show / hide
 
     func toggle() {
-        panel.isVisible && panel.isKeyWindow ? hide() : show()
+        panel.isVisible && panel.isKeyWindow && !isHiding ? hide() : show()
     }
 
     func show() {
+        if isHiding { finishHide() }
         providers.forEach { $0.panelWillShow() }
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
@@ -75,12 +78,22 @@ final class LauncherController: NSObject {
         }
         field.stringValue = ""
         update()
+        shell.animateIn()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
     }
 
     func hide() {
-        guard panel.isVisible else { return }
+        guard panel.isVisible, !isHiding else { return }
+        isHiding = true
+        panel.ignoresMouseEvents = true
+        shell.animateOut { [weak self] in self?.finishHide() }
+    }
+
+    private func finishHide() {
+        guard isHiding else { return }
+        isHiding = false
+        panel.ignoresMouseEvents = false
         exitAnswer()
         panel.orderOut(nil)
         providers.forEach { $0.panelDidHide() }
@@ -251,7 +264,7 @@ final class LauncherController: NSObject {
     func debugMoveSelection(_ delta: Int) { moveSelection(delta) }
 
     func snapshotCurrentPNG() -> Data? {
-        guard let view = panel.contentView else { return nil }
+        let view = shell.card
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -264,9 +277,7 @@ final class LauncherController: NSObject {
         if answering != nil {
             let height = Self.searchHeight + 1 + answerView.preferredHeight(panelWidth: Self.width)
             divider.isHidden = false
-            panel.setFrame(NSRect(x: anchor.x, y: anchor.y - height, width: Self.width, height: height),
-                           display: true)
-            panel.invalidateShadow()
+            setCardFrame(height: height)
             return
         }
         let rows = min(items.count, Self.maxVisibleRows)
@@ -274,9 +285,13 @@ final class LauncherController: NSObject {
         let height = Self.searchHeight + listHeight
         divider.isHidden = rows == 0
         scroll.isHidden = rows == 0
-        panel.setFrame(NSRect(x: anchor.x, y: anchor.y - height, width: Self.width, height: height),
-                       display: true)
-        panel.invalidateShadow()
+        setCardFrame(height: height)
+    }
+
+    /// The window extends past the card by the shell margin on every side.
+    private func setCardFrame(height: CGFloat) {
+        let card = NSRect(x: anchor.x, y: anchor.y - height, width: Self.width, height: height)
+        panel.setFrame(card.insetBy(dx: -CardShell.margin, dy: -CardShell.margin), display: true)
     }
 
     private func setModeIcon(kill: Bool) {
@@ -366,7 +381,8 @@ final class LauncherController: NSObject {
         bottom.priority = .dragThatCannotResizeWindow
         bottom.isActive = true
 
-        panel.contentView = Self.makeBackground(containing: container)
+        shell = Self.makeShell(containing: container)
+        panel.contentView = shell
         panel.delegate = self
         panel.keyEquivalentHandler = { [weak self] in self?.handleKeyEquivalent($0) ?? false }
         panel.cancelHandler = { [weak self] in
@@ -375,13 +391,10 @@ final class LauncherController: NSObject {
         }
     }
 
-    /// Liquid Glass on macOS 26+, vibrant blur with rounded mask before that.
-    private static func makeBackground(containing content: NSView) -> NSView {
+    /// Liquid Glass on macOS 26+ (see GlassCard), vibrant blur with rounded mask before that.
+    private static func makeShell(containing content: NSView) -> CardShell {
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = 24
-            glass.contentView = content
-            return glass
+            return CardShell(card: GlassCard(content: content, cornerRadius: 24), content: content, radius: 24)
         }
         let radius: CGFloat = 16
         let effect = NSVisualEffectView()
@@ -400,7 +413,7 @@ final class LauncherController: NSObject {
                 v.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
             ])
         }
-        return effect
+        return CardShell(card: effect, content: content, radius: radius)
     }
 
     private static func roundedMask(radius: CGFloat) -> NSImage {

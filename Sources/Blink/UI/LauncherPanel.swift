@@ -17,7 +17,7 @@ final class LauncherPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false // drawn by CardShell so it animates with the card
         hidesOnDeactivate = false
         isMovable = false
         isReleasedWhenClosed = false
