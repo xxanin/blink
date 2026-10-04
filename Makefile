@@ -4,6 +4,8 @@ ICON      := Resources/AppIcon.icns
 INSTALL   := $(HOME)/Applications/Blink.app
 # Command Line Tools ship Swift Testing but don't put it on the default search path.
 CLT_FW    := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
+# Wait for the old instance to exit, or `open` races it and fails with error -600.
+STOP      := pkill -x Blink; while pgrep -x Blink >/dev/null; do sleep 0.1; done
 TEST_FLAGS := -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xswiftc -F -Xswiftc $(CLT_FW) -Xlinker -F -Xlinker $(CLT_FW) -Xlinker -rpath -Xlinker $(CLT_FW)
 
 .PHONY: all app build test run install uninstall clean icon
@@ -31,11 +33,11 @@ test:
 	swift test $(TEST_FLAGS)
 
 run: app
-	-pkill -x Blink
+	-$(STOP)
 	open $(APP)
 
 install: app
-	-pkill -x Blink
+	-$(STOP)
 	rm -rf $(INSTALL)
 	mkdir -p $(HOME)/Applications
 	cp -R $(APP) $(INSTALL)
@@ -43,7 +45,7 @@ install: app
 	@echo "Installed to $(INSTALL)"
 
 uninstall:
-	-pkill -x Blink
+	-$(STOP)
 	rm -rf $(INSTALL)
 
 clean:
