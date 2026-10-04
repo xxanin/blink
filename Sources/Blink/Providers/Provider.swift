@@ -1,0 +1,43 @@
+import AppKit
+
+struct ResultItem {
+    enum Icon {
+        case file(String)   // icon of a file/app at path (lazy, cached)
+        case image(NSImage)
+    }
+
+    enum Outcome {
+        case hide
+        case refresh           // keep panel open, re-run the current query
+        case setQuery(String)
+    }
+
+    var title: String
+    var subtitle: String?
+    var icon: Icon
+    /// Hint shown on the selected row, e.g. "Open", "Copy".
+    var actionHint: String
+    var score: Double
+    /// Larger title — used for calculator/currency answers.
+    var prominent = false
+    /// `alternate` is true when ⌥ is held (force quit / SIGKILL).
+    var perform: (_ alternate: Bool) -> Outcome
+}
+
+protocol Provider: AnyObject {
+    func results(for query: String) -> [ResultItem]
+    func panelWillShow()
+    func panelDidHide()
+}
+
+extension Provider {
+    func panelWillShow() {}
+    func panelDidHide() {}
+}
+
+enum Pasteboard {
+    static func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+}

@@ -1,0 +1,166 @@
+import Foundation
+import Testing
+@testable import BlinkCore
+
+@Suite struct CalculatorTests {
+    func eval(_ s: String) -> Double? { Calculator.evaluateIfExpression(s) }
+
+    @Test func arithmetic() {
+        #expect(eval("1+2*3") == 7)
+        #expect(eval("(1+2)*3") == 9)
+        #expect(eval("10/4") == 2.5)
+        #expect(eval("2^3^2") == 512)
+        #expect(eval("-2^2") == -4)
+        #expect(eval("10 % 3") == 1)
+        #expect(eval("5!") == 120)
+        #expect(eval("2(3+4)") == 14)
+        #expect(eval("3 x 4") == 12)
+        #expect(eval("6 × 7") == 42)
+        #expect(eval("1_000 * 2") == 2000)
+        #expect(eval("1.5e3 + 1") == 1501)
+    }
+
+    @Test func functions() {
+        #expect(eval("sqrt(16)") == 4)
+        #expect(eval("max(1, 5, 3)") == 5)
+        #expect(eval("round(3.14159, 2)") == 3.14)
+        #expect(abs(eval("2pi")! - 6.283185307) < 1e-6)
+    }
+
+    @Test func notMath() {
+        #expect(eval("safari") == nil)
+        #expect(eval("xcode") == nil)
+        #expect(eval("42") == nil)
+        #expect(eval("-5") == nil)
+        #expect(eval("pi") == nil)
+        #expect(eval("1+") == nil)
+        #expect(eval("1/0") == nil)
+        #expect(eval("100 usd") == nil)
+        #expect(eval("kill 123") == nil)
+    }
+}
+
+@Suite struct CurrencyTests {
+    let known: Set<String> = ["USD", "EUR", "GBP", "RUB", "JPY", "UAH", "TRY"]
+    func parse(_ s: String, default d: String = "EUR") -> CurrencyQuery? {
+        CurrencyQuery.parse(s, known: known, defaultTarget: d)
+    }
+
+    @Test func forms() {
+        #expect(parse("100 usd to eur") == CurrencyQuery(amount: 100, from: "USD", to: "EUR"))
+        #expect(parse("100$ in €") == CurrencyQuery(amount: 100, from: "USD", to: "EUR"))
+        #expect(parse("$100 gbp") == CurrencyQuery(amount: 100, from: "USD", to: "GBP"))
+        #expect(parse("€ 50") == CurrencyQuery(amount: 50, from: "EUR", to: "USD")) // default == from → USD
+        #expect(parse("2,5 euro rub") == CurrencyQuery(amount: 2.5, from: "EUR", to: "RUB"))
+        #expect(parse("1,000.50 dollars") == CurrencyQuery(amount: 1000.5, from: "USD", to: "EUR"))
+        #expect(parse("1.000,50 eur usd") == CurrencyQuery(amount: 1000.5, from: "EUR", to: "USD"))
+        #expect(parse("100usd->jpy") == nil) // "usd->jpy" is a single unknown word
+        #expect(parse("100 usd -> jpy") == CurrencyQuery(amount: 100, from: "USD", to: "JPY"))
+    }
+
+    @Test func rejects() {
+        #expect(parse("100") == nil)
+        #expect(parse("safari") == nil)
+        #expect(parse("100 usd to e") == nil)
+        #expect(parse("100 abc") == nil)
+        #expect(parse("1+2") == nil)
+    }
+}
+
+@Suite struct FuzzyTests {
+    @Test func ranking() {
+        let s = FuzzyMatcher.score
+        #expect(s("saf", "Safari")! > s("saf", "System Information Safe")!)
+        #expect(s("vsc", "Visual Studio Code")! > 0)
+        #expect(s("code", "Visual Studio Code") != nil)
+        #expect(s("term", "Terminal")! > s("term", "Activity Monitor") ?? -1)
+        #expect(s("zzz", "Safari") == nil)
+        #expect(s("Safari", "Safari") == 1000)
+    }
+}
+
+@Suite struct FormatTests {
+    @Test func plain() {
+        #expect(NumberFormat.plain(7) == "7")
+        #expect(NumberFormat.plain(2.5) == "2.5")
+        #expect(NumberFormat.plain(1234567.891) == "1234567.891")
+        #expect(NumberFormat.moneyDigits(0.00123) == 5)
+        #expect(NumberFormat.moneyDigits(12.3) == 2)
+    }
+}
+
+@Suite struct UnitTests {
+    func conv(_ s: String) -> (Double, String)? {
+        UnitQuery.parse(s).map { ($0.result, $0.to.label) }
+    }
+
+    @Test func conversions() {
+        #expect(abs((conv("5 km to mi")?.0 ?? .nan) - 3.10686) < 1e-4)
+        #expect(abs((conv("100 c to f")?.0 ?? .nan) - 212) < 1e-9)
+        #expect(abs((conv("-40 °C in °F")?.0 ?? .nan) - (-40)) < 1e-9)
+        #expect(abs((conv("180cm in ft")?.0 ?? .nan) - 5.90551) < 1e-4)
+        #expect(abs((conv("5 in to cm")?.0 ?? .nan) - 12.7) < 1e-9)
+        #expect(abs((conv("2 gb mb")?.0 ?? .nan) - 2000) < 1e-9)
+        #expect(abs((conv("3 days to hours")?.0 ?? .nan) - 72) < 1e-9)
+        #expect(abs((conv("1 fl oz to ml")?.0 ?? .nan) - 29.5735) < 1e-3)
+        #expect(abs((conv("2,5 kg to lb")?.0 ?? .nan) - 5.51156) < 1e-4)
+    }
+
+    @Test func defaultCounterpart() {
+        #expect(conv("10 kg")?.1 == "lb")
+        #expect(conv("5 in")?.1 == "cm")
+        #expect(conv("100 km/h")?.1 == "mph")
+    }
+
+    @Test func rejects() {
+        #expect(conv("5 km to kg") == nil)
+        #expect(conv("100 usd to eur") == nil)
+        #expect(conv("safari") == nil)
+        #expect(conv("5") == nil)
+        #expect(conv("1+2") == nil)
+    }
+}
+
+@Suite struct TimeTests {
+    // 2026-10-04 12:00 UTC; Warsaw is UTC+2 (CEST), New York UTC-4 (EDT), Tokyo UTC+9.
+    let now = Date(timeIntervalSince1970: 1_791_201_600)
+    let warsaw = TimeZone(identifier: "Europe/Warsaw")!
+
+    func parse(_ s: String) -> TimeQuery? { TimeQuery.parse(s, now: now, local: warsaw) }
+
+    func hm(_ q: TimeQuery?) -> String {
+        guard let q else { return "nil" }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = q.to.tz
+        let c = cal.dateComponents([.hour, .minute], from: q.date)
+        return String(format: "%02d:%02d", c.hour!, c.minute!)
+    }
+
+    @Test func currentTime() {
+        let q = parse("time in tokyo")
+        #expect(hm(q) == "21:00")
+        #expect(q?.to.name == "Tokyo")
+        #expect(q?.offsetDescription == "7 h ahead of Warsaw")
+        #expect(hm(parse("tokyo time")) == "21:00")
+        #expect(hm(parse("time in new york")) == "08:00")
+        #expect(parse("time in nyc")?.to.name == "New York")
+        #expect(parse("time pst")?.to.name == "PST")
+    }
+
+    @Test func conversions() {
+        #expect(hm(parse("15:00 nyc to warsaw")) == "21:00")
+        #expect(hm(parse("3pm new york")) == "21:00") // → local
+        #expect(hm(parse("9am in tokyo")) == "16:00") // local 9:00 → Tokyo
+        #expect(hm(parse("noon london to kyiv")) == "14:00")
+        #expect(parse("15:00 nyc to warsaw")?.explicitTime == true)
+    }
+
+    @Test func rejects() {
+        #expect(parse("tokyo") == nil)
+        #expect(parse("time machine") == nil)
+        #expect(parse("15:00") == nil)
+        #expect(parse("5 km to mi") == nil)
+        #expect(parse("13pm tokyo") == nil)
+        #expect(parse("time") == nil)
+    }
+}
