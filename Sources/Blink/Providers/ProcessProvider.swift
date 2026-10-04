@@ -11,7 +11,7 @@ final class ProcessProvider: Provider {
         let path: String?
         let uid: uid_t
         let app: NSRunningApplication? // only regular (Dock) apps; helpers are treated as processes
-        let icon: NSImage?
+        let bundlePath: String? // icon source for apps; goes through the shared icon cache
         let memory: UInt64? // resident bytes; nil if not readable (other users' processes)
     }
 
@@ -49,9 +49,7 @@ final class ProcessProvider: Provider {
         if p.uid != getuid() { parts.append(Self.userName(p.uid)) }
 
         let icon: ResultItem.Icon
-        if let img = p.icon {
-            icon = .image(img)
-        } else if let bundle = p.path.flatMap(Self.enclosingAppPath) {
+        if let bundle = p.bundlePath ?? p.path.flatMap(Self.enclosingAppPath) {
             icon = .file(bundle)
         } else {
             icon = .image(Icons.tile("gearshape.fill", .systemGray))
@@ -134,7 +132,7 @@ final class ProcessProvider: Provider {
                 ? info.pti_resident_size : nil
 
             out.append(Proc(pid: pid, name: name, path: path, uid: kp.kp_eproc.e_ucred.cr_uid,
-                            app: app, icon: running?.icon, memory: memory))
+                            app: app, bundlePath: running?.bundleURL?.path, memory: memory))
         }
         return out
     }

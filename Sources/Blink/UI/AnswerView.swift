@@ -82,6 +82,12 @@ final class AnswerView: NSView {
         textView.textStorage?.setAttributedString(attr)
     }
 
+    func clear() {
+        text = ""
+        icon.image = nil
+        textView.textStorage?.setAttributedString(NSAttributedString())
+    }
+
     func scroll(by lines: Int) {
         let clip = scroll.contentView
         var origin = clip.bounds.origin

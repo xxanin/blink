@@ -5,6 +5,7 @@ import AppKit
 enum SelfTest {
     static func run() -> Never {
         Settings.registerDefaults()
+        if CommandLine.arguments.contains("--memtest") { memTest() }
         let apps = AppProvider()
         let rates = RatesStore.shared
         rates.loadCache()
@@ -49,6 +50,52 @@ enum SelfTest {
         }
         if CommandLine.arguments.contains("--ai") { aiTest() }
         print("rates: \(rates.rates.count) currencies, updated \(rates.updated.map { "\($0)" } ?? "never")")
+        exit(0)
+    }
+
+    // MARK: - Memory
+
+    /// `--memtest`: drives the real on-screen panel through typical use and prints the physical
+    /// footprint (what Activity Monitor shows) while shown and after hiding.
+    private static func memTest() -> Never {
+        RatesStore.shared.loadCache()
+        let launcher = LauncherController()
+        spin(2) // app index
+        func mb() -> String {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return String(format: "%.1f MB", Double(info.phys_footprint) / 1_048_576)
+        }
+        print("idle, never shown: \(mb())")
+        let queries = ["s", "sa", "saf", "t", "te", "c", "a", "e", "o", "wifi", "dark", "2+2", "100 usd to eur",
+                       "5 km to mi", "time in tokyo", "?", "fix", "kill ", "kill c", "settings", "p", "m"]
+        for round in 1...3 {
+            launcher.show()
+            for q in queries {
+                launcher.debugSetQuery(q)
+                spin(0.05)
+                for _ in 0..<12 { launcher.debugMoveSelection(1); spin(0.01) }
+            }
+            print("round \(round) shown: \(mb())")
+            launcher.hide()
+            spin(1.5)
+            print("round \(round) hidden: \(mb())")
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--wait"), i + 1 < CommandLine.arguments.count,
+           let seconds = Double(CommandLine.arguments[i + 1]) {
+            print("pid \(getpid()), waiting \(seconds)s"); fflush(stdout)
+            spin(seconds)
+            print("after wait: \(mb())")
+        }
+        let t = Date()
+        launcher.show()
+        launcher.debugSetQuery("saf")
+        print(String(format: "show + first query: %.1f ms", Date().timeIntervalSince(t) * 1000))
         exit(0)
     }
 

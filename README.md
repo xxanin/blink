@@ -76,7 +76,8 @@ Also via `defaults write app.blink.launcher defaultCurrency EUR`.
 
 `build/Blink.app/Contents/MacOS/Blink --selftest` prints provider results and timings, then exits.
 Add `--ai` to also exercise the model (cold vs. warmed-up latency, transforms, error path) and
-`--snapshot <dir>` to render panel PNGs.
+`--snapshot <dir>` to render panel PNGs. `--selftest --memtest` drives the panel through typical use and
+prints the memory footprint while shown and after hiding.
 
 ## Layout
 

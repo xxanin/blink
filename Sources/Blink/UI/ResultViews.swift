@@ -69,6 +69,15 @@ final class ResultCell: NSTableCellView {
 
 /// Neutral rounded selection, like modern macOS lists — text colors stay unchanged.
 final class ResultRowView: NSTableRowView {
+    static let id = NSUserInterfaceItemIdentifier("ResultRow")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        identifier = Self.id
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
     override var isEmphasized: Bool { get { false } set {} }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 

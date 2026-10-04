@@ -84,6 +84,11 @@ final class LauncherController: NSObject {
         exitAnswer()
         panel.orderOut(nil)
         providers.forEach { $0.panelDidHide() }
+        // show() starts from an empty query anyway; resetting now lets AppKit drop the row views
+        // and shrink the window's backing store while hidden.
+        field.stringValue = ""
+        answerView.clear()
+        update()
     }
 
     // MARK: - Querying
@@ -242,6 +247,8 @@ final class LauncherController: NSObject {
     func debugActivateFirst() { activate(row: 0, alternate: false) }
     var debugAnswerFinished: Bool { answering == nil || answerDone || answerTask == nil || answerView.isFailed }
     var debugAnswerText: String { answerView.text }
+    func debugSetQuery(_ q: String) { field.stringValue = q; controlTextDidChange(Notification(name: .init(""))) }
+    func debugMoveSelection(_ delta: Int) { moveSelection(delta) }
 
     func snapshotCurrentPNG() -> Data? {
         guard let view = panel.contentView else { return nil }
@@ -494,7 +501,8 @@ extension LauncherController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        ResultRowView()
+        // Reuse: a fresh row view per call piles up (each keeps its own layer backing store).
+        tableView.makeView(withIdentifier: ResultRowView.id, owner: nil) as? ResultRowView ?? ResultRowView()
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
