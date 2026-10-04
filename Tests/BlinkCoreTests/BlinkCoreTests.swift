@@ -164,3 +164,46 @@ import Testing
         #expect(parse("time") == nil)
     }
 }
+
+@Suite struct AIQueryTests {
+    @Test func ask() {
+        #expect(AIQuery.parse("? why is the sky blue") == .ask("why is the sky blue"))
+        #expect(AIQuery.parse("?") == .ask(""))
+        #expect(AIQuery.parse("  ?jq select") == .ask("jq select"))
+    }
+
+    @Test func transforms() {
+        #expect(AIQuery.parse("fix") == .transform(Transform(kind: .fix)))
+        #expect(AIQuery.parse("tldr") == .transform(Transform(kind: .summarize)))
+        #expect(AIQuery.parse("translate") == .transform(Transform(kind: .translate)))
+        #expect(AIQuery.parse("translate pl") == .transform(Transform(kind: .translate, language: "Polish")))
+        #expect(AIQuery.parse("tr german") == .transform(Transform(kind: .translate, language: "German")))
+        #expect(AIQuery.parse("tr") == nil)          // too short to mean translate on its own
+        #expect(AIQuery.parse("fix my car") == nil)  // extra words → not a transform
+        #expect(AIQuery.parse("safari") == nil)
+        #expect(AIQuery.parse("tr 12") == nil)
+    }
+
+    @Test func titlesAndPrompts() {
+        #expect(Transform(kind: .translate, language: "Polish").title == "Translate to Polish")
+        let p = Transform(kind: .translate).prompt(for: "hello", fallbackLanguage: "Polish")
+        #expect(p.contains("translate it to Polish"))
+        #expect(p.hasSuffix("Text:\nhello"))
+    }
+}
+
+@Suite struct AnswerTextTests {
+    @Test func segments() {
+        let s = "Use this:\n```bash\nlsof -i :8080\n```\nThen kill it."
+        #expect(AnswerText.segments(s) == [.text("Use this:"), .code("lsof -i :8080"), .text("Then kill it.")])
+        // Still streaming: unclosed fence is code.
+        #expect(AnswerText.segments("```js\nconst a") == [.code("const a")])
+    }
+
+    @Test func copy() {
+        #expect(AnswerText.copyText("```bash\njq '.[]'\n```") == "jq '.[]'")
+        #expect(AnswerText.copyText("Run:\n```\nls\n```\nDone.") == "ls")
+        #expect(AnswerText.copyText("Plain answer.") == "Plain answer.")
+        #expect(AnswerText.copyText("A\n```\nx\n```\nB\n```\ny\n```") == "A\n\nx\n\nB\n\ny")
+    }
+}

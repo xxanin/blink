@@ -25,6 +25,8 @@ Press **⌥Space** (change it in Settings).
 | `time in tokyo`, `tokyo time`, `15:00 nyc to warsaw`, `3pm london`, `9am in pst` | time zones (bare time = your local zone) | copy time |
 | `wifi`, `bluetooth`, `displays`, `full disk`, `login items` | System Settings panes, incl. Privacy sub-pages | open |
 | `lock`, `sleep`, `restart`, `shut down`, `log out`, `empty trash`, `eject`, `dark mode` | system commands | run |
+| `? jq select where key exists`, `? flush dns cache` | ask the local AI model (Ollama), answer streams in | copy (just the code if it's one block) |
+| `fix`, `formal`, `casual`, `shorter`, `summarize`, `explain`, `translate`, `translate pl`, `tr de` | rewrite the **clipboard** text with the local model | copy result |
 | `kill ` / `kill chrome` / `kill 1234` | running processes, heaviest first | quit / SIGTERM |
 | `settings`, `quit` | built-in commands | — |
 
@@ -38,14 +40,43 @@ Empty Trash, Eject and Toggle Dark Mode trigger a one-time macOS Automation perm
 Calculator functions: `sqrt cbrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`,
 constants `pi e tau`, `%` is modulo, `^` is power, implicit multiplication (`2pi`, `3(4+1)`).
 
+## Local AI (optional)
+
+Needs [Ollama](https://ollama.com) running locally with the model pulled:
+
+```sh
+brew install ollama && brew services start ollama
+ollama pull gemma4:12b
+```
+
+- Typing `?` or a transform keyword starts loading the model in the background, so it's usually ready by the time you press ↩.
+- In an answer: ↩ copies, esc goes back, ↑↓ scroll; typing edits the query again.
+- Transforms work on the clipboard (max 12,000 characters) — no Accessibility permission needed.
+- Without Ollama the transform suggestions are hidden and `?` explains how to start it.
+- Model and server: Settings → AI model, or `defaults write app.blink.launcher aiModel qwen3.5:4b` /
+  `defaults write app.blink.launcher ollamaHost http://127.0.0.1:11434`.
+
+Recommended server settings (e.g. in your shell rc, or the launchd plist for `brew services`):
+
+```sh
+export OLLAMA_KEEP_ALIVE=2m            # give the RAM back 2 min after the last request
+export OLLAMA_MAX_LOADED_MODELS=1
+export OLLAMA_NUM_PARALLEL=1
+export OLLAMA_CONTEXT_LENGTH=8192      # Blink requests 8k context; matching avoids reloads
+export OLLAMA_FLASH_ATTENTION=1
+export OLLAMA_KV_CACHE_TYPE=q8_0
+```
+
 ## Settings
 
-⌘, in the launcher (or type `settings`): shortcut, default target currency, launch at login.
+⌘, in the launcher (or type `settings`): shortcut, default target currency, AI model, launch at login.
 Also via `defaults write app.blink.launcher defaultCurrency EUR`.
 
 ## Debug
 
 `build/Blink.app/Contents/MacOS/Blink --selftest` prints provider results and timings, then exits.
+Add `--ai` to also exercise the model (cold vs. warmed-up latency, transforms, error path) and
+`--snapshot <dir>` to render panel PNGs.
 
 ## Layout
 

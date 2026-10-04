@@ -5,6 +5,8 @@ import AppKit
 final class LauncherPanel: NSPanel {
     /// Handles ⌘-shortcuts before the default chain (there is no visible main menu).
     var keyEquivalentHandler: ((NSEvent) -> Bool)?
+    /// Esc when focus isn't in the search field (e.g. after selecting answer text).
+    var cancelHandler: (() -> Void)?
 
     init() {
         super.init(contentRect: .zero,
@@ -24,6 +26,10 @@ final class LauncherPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        cancelHandler?()
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyEquivalentHandler?(event) == true { return true }

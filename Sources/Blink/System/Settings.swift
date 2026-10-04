@@ -11,6 +11,8 @@ enum Settings {
             "hotkeyModifiers": optionKey,
             "hotkeyKeyLabel": "Space",
             "defaultCurrency": Locale.current.currency?.identifier ?? "USD",
+            "aiModel": "gemma4:12b",
+            "ollamaHost": "http://127.0.0.1:11434",
         ])
     }
 
@@ -31,6 +33,13 @@ enum Settings {
         get { d.string(forKey: "defaultCurrency") ?? "USD" }
         set { d.set(newValue, forKey: "defaultCurrency") }
     }
+
+    static var aiModel: String {
+        get { d.string(forKey: "aiModel") ?? "gemma4:12b" }
+        set { d.set(newValue, forKey: "aiModel") }
+    }
+
+    static var ollamaHost: String { d.string(forKey: "ollamaHost") ?? "http://127.0.0.1:11434" }
 
     static var launchCounts: [String: Int] {
         get { d.dictionary(forKey: "launchCounts") as? [String: Int] ?? [:] }

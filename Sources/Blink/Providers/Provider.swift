@@ -10,6 +10,7 @@ struct ResultItem {
         case hide
         case refresh           // keep panel open, re-run the current query
         case setQuery(String)
+        case ai(AIRequest)     // stream a model reply into the panel
     }
 
     var title: String

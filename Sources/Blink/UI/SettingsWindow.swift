@@ -7,6 +7,7 @@ final class SettingsWindowController: NSWindowController {
 
     private let recorder = HotkeyRecorder()
     private let currencyPopup = NSPopUpButton()
+    private let modelPopup = NSPopUpButton()
     private let loginCheckbox = NSButton(checkboxWithTitle: "Launch Blink at login", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "")
 
@@ -24,6 +25,7 @@ final class SettingsWindowController: NSWindowController {
     func present(message: String? = nil) {
         recorder.combo = Settings.hotkey
         reloadCurrencies()
+        reloadModels()
         loginCheckbox.state = LoginItem.isEnabled ? .on : .off
         setStatus(message, isError: message != nil)
         window?.center()
@@ -51,6 +53,8 @@ final class SettingsWindowController: NSWindowController {
 
         currencyPopup.target = self
         currencyPopup.action = #selector(currencyChanged)
+        modelPopup.target = self
+        modelPopup.action = #selector(modelChanged)
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginChanged)
 
@@ -68,6 +72,7 @@ final class SettingsWindowController: NSWindowController {
         let grid = NSGridView(views: [
             [label("Shortcut:"), recorder],
             [label("Convert to:"), currencyPopup],
+            [label("AI model:"), modelPopup],
             [NSGridCell.emptyContentView, loginCheckbox],
             [NSGridCell.emptyContentView, status],
             [NSGridCell.emptyContentView, credit],
@@ -87,6 +92,7 @@ final class SettingsWindowController: NSWindowController {
             grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 30),
             grid.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -30),
             content.widthAnchor.constraint(equalToConstant: 440),
+            modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
         ])
         window?.contentView = content
     }
@@ -107,6 +113,25 @@ final class SettingsWindowController: NSWindowController {
         currencyPopup.removeAllItems()
         currencyPopup.addItems(withTitles: codes.sorted())
         currencyPopup.selectItem(withTitle: Settings.defaultCurrency)
+    }
+
+    /// Installed Ollama models; the current choice stays listed even if Ollama is off.
+    private func reloadModels() {
+        let current = Settings.aiModel
+        modelPopup.removeAllItems()
+        modelPopup.addItem(withTitle: current)
+        Ollama.shared.listModels { [weak self] names in
+            guard let self else { return }
+            var all = Set(names)
+            all.insert(current)
+            self.modelPopup.removeAllItems()
+            self.modelPopup.addItems(withTitles: all.sorted())
+            self.modelPopup.selectItem(withTitle: Settings.aiModel)
+        }
+    }
+
+    @objc private func modelChanged() {
+        if let name = modelPopup.titleOfSelectedItem { Settings.aiModel = name }
     }
 
     @objc private func currencyChanged() {

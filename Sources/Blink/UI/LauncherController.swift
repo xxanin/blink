@@ -1,4 +1,5 @@
 import AppKit
+import BlinkCore
 
 /// Owns the panel, routes queries to providers and handles all keyboard interaction.
 final class LauncherController: NSObject {
@@ -10,6 +11,13 @@ final class LauncherController: NSObject {
     private let scroll = NSScrollView()
     private let table = NSTableView()
     private var items: [ResultItem] = []
+    private let answerView = AnswerView()
+
+    // Answer mode: a model reply is shown instead of the result list.
+    private var answering: AIRequest?
+    private var answerTask: Task<Void, Never>?
+    private var answerDone = false
+    private var resizePending = false
 
     private let apps = AppProvider()
     private let processes = ProcessProvider()
@@ -19,7 +27,10 @@ final class LauncherController: NSObject {
     private let timeZones = TimeZoneProvider()
     private let system = SystemProvider()
     let commands = CommandProvider()
-    private var providers: [Provider] { [calculator, currency, units, timeZones, apps, system, commands, processes] }
+    let ai = AIProvider()
+    private var providers: [Provider] {
+        [ai, calculator, currency, units, timeZones, apps, system, commands, processes]
+    }
 
     private static let width: CGFloat = 680
     private static let searchHeight: CGFloat = 58
@@ -41,6 +52,12 @@ final class LauncherController: NSObject {
         _ = units.results(for: "1 km")
         _ = timeZones.results(for: "time in utc")
         _ = system.results(for: "wifi")
+
+        Ollama.shared.onStatusChange = { [weak self] in
+            // Refresh AI rows (status text / visibility) once the health check answers.
+            guard let self, self.panel.isVisible, self.answering == nil else { return }
+            self.update(keepSelection: true)
+        }
     }
 
     // MARK: - Show / hide
@@ -64,6 +81,7 @@ final class LauncherController: NSObject {
 
     func hide() {
         guard panel.isVisible else { return }
+        exitAnswer()
         panel.orderOut(nil)
         providers.forEach { $0.panelDidHide() }
     }
@@ -79,11 +97,13 @@ final class LauncherController: NSObject {
             items = processes.results(for: killQuery)
         } else {
             let q = query.trimmingCharacters(in: .whitespaces)
-            let sources: [Provider] = [calculator, currency, units, timeZones, apps, system, commands]
+            let sources: [Provider] = [ai, calculator, currency, units, timeZones, apps, system, commands]
             items = sources
                 .flatMap { $0.results(for: q) }
                 .sorted { $0.score > $1.score }
             if items.count > 40 { items.removeLast(items.count - 40) }
+            // "?…" or an exact transform keyword: start loading the model while the user types.
+            if AIProvider.wantsModel(q) { Ollama.shared.warmUp() }
         }
         setModeIcon(kill: killQuery != nil)
 
@@ -113,6 +133,76 @@ final class LauncherController: NSObject {
             field.stringValue = s
             field.currentEditor()?.selectedRange = NSRange(location: (s as NSString).length, length: 0)
             update()
+        case .ai(let request):
+            startAnswer(request)
+        }
+    }
+
+    // MARK: - Answer mode
+
+    private func startAnswer(_ request: AIRequest) {
+        answerTask?.cancel()
+        answering = request
+        answerDone = false
+        answerView.start(request, model: Ollama.shared.model)
+        setAnswerVisible(true)
+        answerTask = Ollama.shared.chat(
+            system: request.system, prompt: request.prompt, maxTokens: request.maxTokens,
+            onText: { [weak self] chunk in
+                guard let self, self.answering != nil else { return }
+                self.answerView.append(chunk)
+                self.scheduleResize()
+            },
+            completion: { [weak self] result in
+                guard let self, self.answering != nil else { return }
+                switch result {
+                case .success(let stats):
+                    self.answerDone = true
+                    self.answerView.finish(model: Ollama.shared.model, stats: stats, rawCopy: request.rawCopy)
+                case .failure(let error):
+                    self.answerView.fail(error.localizedDescription)
+                }
+                self.resize()
+            })
+    }
+
+    /// Leaves answer mode (cancelling any running request) and shows the results again.
+    private func exitAnswer() {
+        guard answering != nil else { return }
+        answerTask?.cancel()
+        answerTask = nil
+        answering = nil
+        setAnswerVisible(false)
+        if panel.firstResponder !== field.currentEditor() { focusField() }
+    }
+
+    /// Focus the search field with the caret at the end (makeFirstResponder alone selects all,
+    /// and the next keystroke would replace the whole query).
+    private func focusField() {
+        panel.makeFirstResponder(field)
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+    }
+
+    private func copyAnswer() {
+        guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
+        let text = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        Pasteboard.copy(request.rawCopy ? text : AnswerText.copyText(text))
+        hide()
+    }
+
+    private func setAnswerVisible(_ visible: Bool) {
+        answerView.isHidden = !visible
+        scroll.isHidden = visible || items.isEmpty
+        resize()
+    }
+
+    /// Streaming tokens arrive in bursts; resize at most once per run-loop turn (after the text renders).
+    private func scheduleResize() {
+        guard !resizePending else { return }
+        resizePending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.resizePending = false
+            self?.resize()
         }
     }
 
@@ -142,8 +232,18 @@ final class LauncherController: NSObject {
     /// Debug: lay out the panel for `query` and render it to PNG (used by --selftest).
     func snapshotPNG(query: String) -> Data? {
         anchor = NSPoint(x: 0, y: 800)
+        exitAnswer()
         field.stringValue = query
         update()
+        return snapshotCurrentPNG()
+    }
+
+    /// Debug: run the first result (e.g. an AI request) — used by --selftest.
+    func debugActivateFirst() { activate(row: 0, alternate: false) }
+    var debugAnswerFinished: Bool { answering == nil || answerDone || answerTask == nil || answerView.isFailed }
+    var debugAnswerText: String { answerView.text }
+
+    func snapshotCurrentPNG() -> Data? {
         guard let view = panel.contentView else { return nil }
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
@@ -154,6 +254,14 @@ final class LauncherController: NSObject {
     // MARK: - Layout
 
     private func resize() {
+        if answering != nil {
+            let height = Self.searchHeight + 1 + answerView.preferredHeight(panelWidth: Self.width)
+            divider.isHidden = false
+            panel.setFrame(NSRect(x: anchor.x, y: anchor.y - height, width: Self.width, height: height),
+                           display: true)
+            panel.invalidateShadow()
+            return
+        }
         let rows = min(items.count, Self.maxVisibleRows)
         let listHeight = rows == 0 ? 0 : 1 + Self.listPadding * 2 + CGFloat(rows) * Self.rowHeight
         let height = Self.searchHeight + listHeight
@@ -215,7 +323,14 @@ final class LauncherController: NSObject {
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: Self.listPadding, left: 0, bottom: Self.listPadding, right: 0)
 
-        for v in [modeIcon, field, divider, scroll] as [NSView] {
+        answerView.isHidden = true
+        answerView.forwardKey = { [weak self] event in
+            guard let self else { return }
+            self.focusField()
+            self.field.currentEditor()?.keyDown(with: event)
+        }
+
+        for v in [modeIcon, field, divider, scroll, answerView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
@@ -232,7 +347,13 @@ final class LauncherController: NSObject {
             scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            answerView.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            answerView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            answerView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
+        let answerBottom = answerView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        answerBottom.priority = .dragThatCannotResizeWindow
+        answerBottom.isActive = true
         // Low priority so the (hidden) list can't force the window taller than the search bar.
         let bottom = scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         bottom.priority = .dragThatCannotResizeWindow
@@ -241,6 +362,10 @@ final class LauncherController: NSObject {
         panel.contentView = Self.makeBackground(containing: container)
         panel.delegate = self
         panel.keyEquivalentHandler = { [weak self] in self?.handleKeyEquivalent($0) ?? false }
+        panel.cancelHandler = { [weak self] in
+            guard let self else { return }
+            if self.answering != nil { self.exitAnswer() } else { self.hide() }
+        }
     }
 
     /// Liquid Glass on macOS 26+, vibrant blur with rounded mask before that.
@@ -289,7 +414,7 @@ final class LauncherController: NSObject {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command), let key = event.charactersIgnoringModifiers else { return false }
         if let n = Int(key), (1...9).contains(n) {
-            activate(row: n - 1, alternate: flags.contains(.option))
+            if answering == nil { activate(row: n - 1, alternate: flags.contains(.option)) }
             return true
         }
         switch key {
@@ -304,10 +429,12 @@ final class LauncherController: NSObject {
 
 extension LauncherController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
+        exitAnswer() // editing the query abandons the current answer
         update()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if answering != nil { return handleAnswerCommand(sel) }
         switch sel {
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(1)
@@ -323,6 +450,28 @@ extension LauncherController: NSTextFieldDelegate {
             activate(row: table.selectedRow, alternate: true)
         case #selector(NSResponder.cancelOperation(_:)):
             if field.stringValue.isEmpty { hide() } else { field.stringValue = ""; update() }
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+            break
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func handleAnswerCommand(_ sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            copyAnswer()
+        case #selector(NSResponder.cancelOperation(_:)):
+            exitAnswer()
+        case #selector(NSResponder.moveDown(_:)):
+            answerView.scroll(by: 1)
+        case #selector(NSResponder.moveUp(_:)):
+            answerView.scroll(by: -1)
+        case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
+            answerView.scroll(by: 8)
+        case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
+            answerView.scroll(by: -8)
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
             break
         default:
