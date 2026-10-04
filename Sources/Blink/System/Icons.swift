@@ -17,8 +17,9 @@ enum Icons {
     static func tile(_ symbol: String, _ color: NSColor) -> NSImage {
         let key = "tile:\(symbol):\(color.description)" as NSString
         if let img = cache.object(forKey: key) { return img }
+        // Secondary layer (e.g. the disc behind a checkmark) is faint so cut-out glyphs stay visible.
         let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-            .applying(.init(paletteColors: [.white]))
+            .applying(.init(paletteColors: [.white, .white.withAlphaComponent(0.3)]))
         let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         let img = NSImage(size: size, flipped: false) { rect in
