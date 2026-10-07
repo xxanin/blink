@@ -99,7 +99,7 @@ final class AnswerView: NSView {
         let parts: [String?] = text.isEmpty ? ["esc Back"] : [
             request.replaces != nil ? "↩ Replace" : "↩ \(copy)",
             request.replaces != nil ? "⌥↩ \(copy)" : nil,
-            "⇥ Follow up",
+            request.allowsFollowUp ? "⇥ Follow up" : nil,
             request.question != nil ? "⌘↩ \(Settings.searchEngine.name)" : nil,
             "esc Back",
         ]

@@ -12,6 +12,7 @@ struct ResultItem {
         case setQuery(String)
         case ai(AIRequest)     // stream a model reply into the panel
         case showAnswer(AnswerHistory.Entry) // reopen an earlier answer
+        case script(Script)    // run a script from ~/.config/blink/scripts
     }
 
     var title: String

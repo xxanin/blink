@@ -259,3 +259,39 @@ import Testing
         #expect(AnswerText.copyText("A\n```\nx\n```\nB\n```\ny\n```") == "A\n\nx\n\nB\n\ny")
     }
 }
+
+@Suite struct ScriptHeaderTests {
+    @Test func fullHeader() {
+        let text = """
+        #!/usr/bin/env bash
+        # blink: Watch movie
+        # keywords: anime, show episode
+        # icon: play.rectangle.fill Purple
+        # mode: output
+
+        echo hi
+        """
+        let h = ScriptHeader.parse(text, fileName: "select-movie")
+        #expect(h.title == "Watch movie")
+        #expect(h.keywords == ["anime", "show", "episode"])
+        #expect(h.symbol == "play.rectangle.fill")
+        #expect(h.color == "purple")
+        #expect(h.mode == .output)
+    }
+
+    @Test func defaults() {
+        let h = ScriptHeader.parse("#!/bin/sh\necho hi\n", fileName: "random-wall_paper.sh")
+        #expect(h.title == "Random wall paper")
+        #expect(h.keywords.isEmpty)
+        #expect(h.symbol == nil)
+        #expect(h.mode == .silent)
+    }
+
+    @Test func otherCommentStyles() {
+        #expect(ScriptHeader.parse("// blink: From JS", fileName: "x.js").title == "From JS")
+        #expect(ScriptHeader.parse("-- blink: From Lua", fileName: "x.lua").title == "From Lua")
+        #expect(ScriptHeader.parse("# mode: loud", fileName: "x").mode == .silent)
+        #expect(ScriptHeader.parse("# see: https://example.com", fileName: "x").title == "X")
+        #expect(ScriptHeader.parse("echo '# blink: nope'", fileName: "x").title == "X")
+    }
+}

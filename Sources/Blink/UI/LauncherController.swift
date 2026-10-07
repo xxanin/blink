@@ -24,6 +24,11 @@ final class LauncherController: NSObject {
     private var historyMode = false
     /// ⇥ on a finished answer: the field takes a follow-up instead of editing the query.
     private var followUp: (base: AIRequest, answer: String, query: String)?
+    /// `Blink --menu` from a script: the list shows its options until one is picked or the panel closes.
+    private var menu: (prompt: String, options: [String], reply: (String?) -> Void)?
+    /// A script started from here: the panel stays up for a moment in case it opens a menu.
+    private var running: (process: Process, script: Script)?
+    private var runningTimeout: DispatchWorkItem?
 
     private let apps = AppProvider()
     private let processes = ProcessProvider()
@@ -34,8 +39,9 @@ final class LauncherController: NSObject {
     private let system = SystemProvider()
     let commands = CommandProvider()
     let ai = AIProvider()
+    private let scripts = ScriptProvider()
     private var providers: [Provider] {
-        [ai, calculator, currency, units, timeZones, apps, system, commands, processes]
+        [ai, calculator, currency, units, timeZones, apps, scripts, system, commands, processes]
     }
 
     private static let width: CGFloat = 680
@@ -109,6 +115,8 @@ final class LauncherController: NSObject {
         isHiding = false
         panel.ignoresMouseEvents = false
         exitAnswer()
+        endMenu(nil)
+        stopWaiting()
         panel.orderOut(nil)
         providers.forEach { $0.panelDidHide() }
         // show() starts from an empty query anyway; resetting now lets AppKit drop the row views
@@ -125,13 +133,17 @@ final class LauncherController: NSObject {
         let query = field.stringValue
         let killQuery = Self.killQuery(query)
 
-        if historyMode {
+        if let menu {
+            items = menuItems(menu.options, matching: query.trimmingCharacters(in: .whitespaces))
+        } else if running != nil {
+            items = []
+        } else if historyMode {
             items = historyItems(matching: query.trimmingCharacters(in: .whitespaces))
         } else if let killQuery {
             items = processes.results(for: killQuery)
         } else {
             let q = query.trimmingCharacters(in: .whitespaces)
-            let sources: [Provider] = [ai, calculator, currency, units, timeZones, apps, system, commands]
+            let sources: [Provider] = [ai, calculator, currency, units, timeZones, apps, scripts, system, commands]
             items = sources
                 .flatMap { $0.results(for: q) }
                 .sorted { $0.score > $1.score }
@@ -143,7 +155,8 @@ final class LauncherController: NSObject {
             // "?…" or an exact transform keyword: start loading the model while the user types.
             if AIProvider.wantsModel(q) { AI.backend.warmUp() }
         }
-        setMode(historyMode ? .history : killQuery != nil ? .kill : .search)
+        setMode(menu != nil ? .menu : running != nil ? .running
+                : historyMode ? .history : killQuery != nil ? .kill : .search)
 
         table.reloadData()
         if !items.isEmpty {
@@ -162,7 +175,11 @@ final class LauncherController: NSObject {
 
     private func activate(row: Int, alternate: Bool) {
         guard items.indices.contains(row) else { return }
-        switch items[row].perform(alternate) {
+        apply(items[row].perform(alternate))
+    }
+
+    private func apply(_ outcome: ResultItem.Outcome) {
+        switch outcome {
         case .hide:
             hide()
         case .refresh:
@@ -175,7 +192,121 @@ final class LauncherController: NSObject {
             startAnswer(request)
         case .showAnswer(let entry):
             showStoredAnswer(entry)
+        case .script(let script):
+            run(script)
         }
+    }
+
+    // MARK: - Scripts
+
+    private func run(_ script: Script) {
+        if script.header.mode == .output { return showOutput(of: script) }
+        guard let process = ScriptRunner.launch(script, onExit: { [weak self] in self?.scriptDidExit($0) }) else {
+            NSSound.beep()
+            return
+        }
+        running = (process, script)
+        field.stringValue = ""
+        startWaiting()
+        update()
+    }
+
+    /// Hides the panel unless a menu arrives soon; the script keeps running either way.
+    private func startWaiting() {
+        runningTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.menu == nil else { return }
+            self.hide()
+        }
+        runningTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func stopWaiting() {
+        runningTimeout?.cancel()
+        runningTimeout = nil
+        running = nil
+    }
+
+    private func scriptDidExit(_ process: Process) {
+        guard running?.process === process else { return }
+        stopWaiting()
+        if menu == nil, panel.isVisible { hide() }
+    }
+
+    /// `mode: output`: show what the script prints like an answer; ↩ copies it.
+    private func showOutput(of script: Script) {
+        answerTask?.cancel()
+        let request = AIRequest(title: script.title, icon: ScriptProvider.icon(script), system: "", prompt: "",
+                                maxTokens: 0, rawCopy: false, question: nil, allowsFollowUp: false)
+        answering = request
+        answerDone = false
+        answerView.start(request, model: script.fileName)
+        answerView.setStatus("Running \(script.fileName)…")
+        setAnswerVisible(true)
+        let start = Date()
+        answerTask = Task { @MainActor [weak self] in
+            let (text, status) = await ScriptRunner.output(of: script)
+            guard let self, !Task.isCancelled, self.answering != nil else { return }
+            let body = text.trimmingCharacters(in: .newlines)
+            // A fence keeps columns aligned (monospaced) and makes ↩ copy just the output.
+            if !body.isEmpty { self.showAnswerText("```text\n" + body + "\n```") }
+            if status == 0 {
+                self.finishAnswer(.success(AIStats(seconds: 0, tokens: 0)), model: script.fileName, request: request,
+                                  start: start, record: false)
+            } else {
+                self.answerView.fail("\(script.fileName) exited with status \(status)")
+                self.resize()
+            }
+        }
+    }
+
+    // MARK: - Menu
+
+    /// Shows a script's options (`Blink --menu`). `reply` gets the chosen line, or nil when dismissed.
+    func presentMenu(prompt: String, options: [String], reply: @escaping (String?) -> Void) {
+        if isHiding { finishHide() }
+        endMenu(nil)
+        exitAnswer()
+        historyMode = false
+        runningTimeout?.cancel()
+        menu = (prompt, options, reply)
+        if panel.isVisible {
+            field.stringValue = ""
+            update()
+        } else {
+            show()
+        }
+    }
+
+    private func endMenu(_ choice: String?) {
+        guard let menu else { return }
+        self.menu = nil
+        menu.reply(choice)
+    }
+
+    /// Picked a line: hide, or keep waiting if the script that asked is still going (it may ask again).
+    private func chooseMenu(_ choice: String) -> ResultItem.Outcome {
+        endMenu(choice)
+        guard let running, running.process.isRunning else { return .hide }
+        field.stringValue = ""
+        startWaiting()
+        return .refresh
+    }
+
+    /// Options in their original order; typing ranks them by match like dmenu's fuzzy patches.
+    private func menuItems(_ options: [String], matching query: String) -> [ResultItem] {
+        let icon = running.map { ScriptProvider.icon($0.script) } ?? Icons.tile("list.bullet", .systemGray)
+        let matches = options.enumerated().compactMap { i, option -> (index: Int, score: Double, option: String)? in
+            if query.isEmpty { return (i, 0, option) }
+            return FuzzyMatcher.score(query, option).map { (i, $0, option) }
+        }
+        return matches
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .map { match in
+                ResultItem(title: match.option, subtitle: nil, icon: .image(icon), actionHint: "Select",
+                           score: match.score, perform: { [weak self] _ in self?.chooseMenu(match.option) ?? .hide })
+            }
     }
 
     // MARK: - History
@@ -484,7 +615,7 @@ final class LauncherController: NSObject {
         panel.setFrame(card.insetBy(dx: -CardShell.margin, dy: -CardShell.margin), display: true)
     }
 
-    private enum Mode { case search, kill, history, followUp }
+    private enum Mode { case search, kill, history, followUp, menu, running }
 
     private func setMode(_ mode: Mode) {
         let (symbol, tint, placeholder): (String, NSColor, String) = switch mode {
@@ -493,6 +624,8 @@ final class LauncherController: NSObject {
         case .history: ("clock.arrow.circlepath", .secondaryLabelColor,
                         AnswerHistory.shared.entries.isEmpty ? "No answers yet — ask with ?" : "Search earlier answers…")
         case .followUp: ("bubble.left", .secondaryLabelColor, "Ask a follow-up…")
+        case .menu: ("list.bullet", .secondaryLabelColor, menu.map { $0.prompt.isEmpty ? "Choose…" : $0.prompt } ?? "Choose…")
+        case .running: ("hourglass", .secondaryLabelColor, "Running \(running?.script.title ?? "script")…")
         }
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .font: Self.fieldFont, .foregroundColor: NSColor.secondaryLabelColor,
@@ -656,6 +789,7 @@ final class LauncherController: NSObject {
 extension LauncherController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         if followUp != nil { return } // typing a follow-up keeps the answer on screen
+        if menu == nil, running != nil { stopWaiting() } // typing while a script starts means a new search
         exitAnswer() // editing the query abandons the current answer
         update()
     }
@@ -666,7 +800,7 @@ extension LauncherController: NSTextFieldDelegate {
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(1)
         case #selector(NSResponder.moveUp(_:)):
-            if field.stringValue.isEmpty, !historyMode {
+            if field.stringValue.isEmpty, !historyMode, menu == nil {
                 historyMode = true
                 update()
             } else {
@@ -677,7 +811,13 @@ extension LauncherController: NSTextFieldDelegate {
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
             moveSelection(-Self.maxVisibleRows)
         case #selector(NSResponder.insertNewline(_:)):
-            activate(row: table.selectedRow, alternate: false)
+            // Like dmenu: with nothing matching, ↩ returns the typed text.
+            if menu != nil, items.isEmpty {
+                let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty { apply(chooseMenu(text)) }
+            } else {
+                activate(row: table.selectedRow, alternate: false)
+            }
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩
             activate(row: table.selectedRow, alternate: true)
         case #selector(NSResponder.cancelOperation(_:)):

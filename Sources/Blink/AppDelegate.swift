@@ -3,6 +3,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launcher: LauncherController!
     private lazy var settings = SettingsWindowController()
+    private let menuServer = MenuServer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--selftest") { SelfTest.run() }
@@ -20,6 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         launcher = LauncherController()
         launcher.onOpenSettings = { [weak self] in self?.settings.present() }
+        menuServer.onRequest = { [weak self] prompt, options, reply in
+            guard let self else { return reply(nil) }
+            self.launcher.presentMenu(prompt: prompt, options: options, reply: reply)
+        }
+        menuServer.start()
 
         settings.onHotkeyChange = { [weak self] in self?.registerHotkey($0) ?? false }
         settings.onRecordingChange = { [weak self] recording in

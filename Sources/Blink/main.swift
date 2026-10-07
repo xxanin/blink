@@ -1,5 +1,9 @@
 import AppKit
 
+if CommandLine.arguments.dropFirst().first == "--menu" {
+    Menu.runClient(Array(CommandLine.arguments.dropFirst(2)))
+}
+
 let app = NSApplication.shared
 
 let delegate = AppDelegate()

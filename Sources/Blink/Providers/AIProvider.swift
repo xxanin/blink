@@ -274,6 +274,8 @@ struct AIRequest {
     /// Original text to show the result's changes against (Fix Grammar).
     var diffBase: String? = nil
     var isFollowUp = false
+    /// ⇥ asks the model a follow-up (off for script output).
+    var allowsFollowUp = true
     /// For a follow-up, the exchange it continues (shown in the history).
     var thread: String? = nil
 

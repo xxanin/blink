@@ -28,6 +28,7 @@ Press **⌥Space** (change it in Settings).
 | `? jq select where key exists`, `? flush dns cache` | ask the AI model (local llama.cpp or Google AI Studio), answer streams in | copy (just the code if it's one block) |
 | `fix`, `formal`, `casual`, `shorter`, `summarize`, `explain`, `translate`, `translate pl`, `tr de` | rewrite the **clipboard** text with the local model | copy result |
 | `kill ` / `kill chrome` / `kill 1234` | running processes, heaviest first | quit / SIGTERM |
+| `movie`, any script name or keyword | your scripts from `~/.config/blink/scripts` | run / show output |
 | `settings`, `quit` | built-in commands | — |
 
 Keys: **↑↓** (or ⌃N/⌃P) select · **↩** run · **⌥↩** force quit / `kill -9` · **⌘1–9** run row N ·
@@ -39,6 +40,38 @@ Empty Trash, Eject and Toggle Dark Mode trigger a one-time macOS Automation perm
 
 Calculator functions: `sqrt cbrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`,
 constants `pi e tau`, `%` is modulo, `^` is power, implicit multiplication (`2pi`, `3(4+1)`).
+
+## Scripts
+
+Any executable in `~/.config/blink/scripts` (symlinks too) shows up as a result. Optional header comments
+in the first 20 lines describe it (`#`, `//` or `--` comments):
+
+```bash
+#!/usr/bin/env bash
+# blink: Watch movie                     ← title (default: the file name, "select-movie" → "Select movie")
+# keywords: anime show episode           ← extra words it matches
+# icon: play.rectangle.fill purple       ← SF Symbol and tile color (red orange yellow green mint teal cyan blue indigo purple pink brown gray)
+# mode: output                           ← silent (default): run in the background · output: show what it prints, ↩ copies
+```
+
+Scripts run from your home folder with your login shell's `PATH`. The folder is rescanned each time the
+panel opens, so new and edited scripts show up right away.
+
+### Menus from scripts
+
+`Blink --menu [-p prompt]` is a dmenu-compatible picker: options on stdin, the chosen line on stdout, exit 1
+when dismissed (with no options it asks for text and prints what you typed). It shows in Blink's own panel,
+so there's no app to launch. To point an existing dmenu script at it, shadow `dmenu` in a wrapper:
+
+```bash
+#!/usr/bin/env bash
+# blink: Watch movie
+dmenu() { "$HOME/Applications/Blink.app/Contents/MacOS/Blink" --menu "$@"; }
+export -f dmenu
+exec ~/scripts/select-movie-menu
+```
+
+When a script started from Blink asks for one menu after another, the panel stays up in between.
 
 ## AI (optional)
 
@@ -123,11 +156,11 @@ prints the memory footprint while shown and after hiding.
 ## Layout
 
 ```
-Sources/BlinkCore/   pure logic, unit-tested: FuzzyMatcher, Calculator, CurrencyQuery, NumberFormat
+Sources/BlinkCore/   pure logic, unit-tested: FuzzyMatcher, Calculator, CurrencyQuery, NumberFormat, ScriptHeader
 Sources/Blink/
   UI/                LauncherPanel (NSPanel), LauncherController, ResultViews, SettingsWindow
-  Providers/         AppProvider, ProcessProvider, Calculator/Currency/Command providers
-  System/            Hotkey (Carbon), RatesStore, Settings, LoginItem, Icons
+  Providers/         AppProvider, ProcessProvider, ScriptProvider, Calculator/Currency/Command providers
+  System/            Hotkey (Carbon), RatesStore, Settings, LoginItem, Icons, ScriptRunner, Menu (socket + CLI)
 scripts/make-icon.swift   renders AppIcon.icns with AppKit + iconutil
 ```
 
