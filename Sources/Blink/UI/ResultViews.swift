@@ -18,9 +18,9 @@ final class ResultCell: NSTableCellView {
         title.lineBreakMode = .byTruncatingTail
         title.textColor = .labelColor
         subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.font = .systemFont(ofSize: 11.5)
+        subtitle.font = .systemFont(ofSize: 14)
         subtitle.textColor = .secondaryLabelColor
-        accessory.font = .systemFont(ofSize: 12)
+        accessory.font = .systemFont(ofSize: 14)
         accessory.textColor = .tertiaryLabelColor
         accessory.alignment = .right
         accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -30,7 +30,7 @@ final class ResultCell: NSTableCellView {
 
         textStack.orientation = .vertical
         textStack.alignment = .leading
-        textStack.spacing = 1
+        textStack.spacing = 2
 
         for v in [icon, textStack, accessory] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -39,8 +39,8 @@ final class ResultCell: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 32),
-            icon.heightAnchor.constraint(equalToConstant: 32),
+            icon.widthAnchor.constraint(equalToConstant: 38),
+            icon.heightAnchor.constraint(equalToConstant: 38),
             textStack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
             textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
             accessory.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 12),
@@ -57,7 +57,7 @@ final class ResultCell: NSTableCellView {
         case .image(let img): icon.image = img
         }
         title.stringValue = item.title
-        title.font = item.prominent ? .systemFont(ofSize: 18, weight: .semibold) : .systemFont(ofSize: 14, weight: .medium)
+        title.font = item.prominent ? .systemFont(ofSize: 22, weight: .semibold) : .systemFont(ofSize: 17, weight: .medium)
         subtitle.stringValue = item.subtitle ?? ""
         subtitle.isHidden = item.subtitle == nil
     }
@@ -84,6 +84,6 @@ final class ResultRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 8, dy: 1)
         NSColor.labelColor.withAlphaComponent(0.09).setFill()
-        NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
+        NSBezierPath(roundedRect: r, xRadius: 12, yRadius: 12).fill()
     }
 }

@@ -6,6 +6,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--selftest") { SelfTest.run() }
+        if CommandLine.arguments.contains("--check-access") {
+            // Run via `open -n Blink.app --args --check-access` so macOS checks Blink's own permission.
+            let line = "accessibility: \(Selection.isTrusted)\n"
+            try? line.write(toFile: NSTemporaryDirectory() + "blink-access.txt", atomically: true, encoding: .utf8)
+            exit(0)
+        }
         Settings.registerDefaults()
         NSApp.mainMenu = Self.makeMainMenu()
 

@@ -22,8 +22,8 @@ final class CardShell: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
-        shadow.shadowBlurRadius = 28
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.38)
+        shadow.shadowBlurRadius = 32
         shadow.shadowOffset = NSSize(width: 0, height: -10)
         self.shadow = shadow
 

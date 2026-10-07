@@ -182,6 +182,8 @@ import Testing
         #expect(AIQuery.parse("fix my car") == nil)  // extra words → not a transform
         #expect(AIQuery.parse("safari") == nil)
         #expect(AIQuery.parse("tr 12") == nil)
+        #expect(AIQuery.parse("> make it a list") == .instruct("make it a list"))
+        #expect(AIQuery.parse(">") == .instruct(""))
     }
 
     @Test func titlesAndPrompts() {
@@ -189,6 +191,56 @@ import Testing
         let p = Transform(kind: .translate).prompt(for: "hello", fallbackLanguage: "Polish")
         #expect(p.contains("translate it to Polish"))
         #expect(p.hasSuffix("Text:\nhello"))
+    }
+}
+
+@Suite struct WordDiffTests {
+    @Test func marksChangedWords() {
+        let d = WordDiff.diff("we was planning for thursday", "we were planning for Thursday")
+        #expect(d == [.same("we "), .removed("was"), .added("were"), .same(" planning for "),
+                      .removed("thursday"), .added("Thursday")])
+    }
+
+    @Test func punctuationIsSeparate() {
+        #expect(WordDiff.diff("the migration", "the migration.") == [.same("the migration"), .added(".")])
+        #expect(WordDiff.diff("dont go", "don't go") == [.removed("dont"), .added("don't"), .same(" go")])
+    }
+
+    @Test func identicalAndEmpty() {
+        #expect(WordDiff.diff("same text", "same text") == [.same("same text")])
+        #expect(WordDiff.diff("", "new") == [.added("new")])
+        #expect(WordDiff.diff("a b c", "a b c", maxCells: 1) == nil)
+    }
+}
+
+@Suite struct SearchEngineTests {
+    @Test func buildsURLs() {
+        let sp = SearchEngine.forTemplate("https://www.startpage.com/do/search?q=%s")
+        #expect(sp.name == "Startpage")
+        #expect(sp.url(for: "c++ & rust?")?.absoluteString == "https://www.startpage.com/do/search?q=c%2B%2B%20%26%20rust%3F")
+        let custom = SearchEngine.forTemplate("https://www.search.example.org/?q=%s")
+        #expect(custom.name == "search.example.org")
+        #expect(SearchEngine(name: "x", template: "https://no-placeholder").url(for: "a") == nil)
+    }
+}
+
+@Suite struct SearchDirectiveTests {
+    @Test func holdsBackPossibleDirective() {
+        #expect(SearchDirective.isPossible(""))
+        #expect(SearchDirective.isPossible("SEA"))
+        #expect(SearchDirective.isPossible("`SEARCH: mac"))
+        #expect(!SearchDirective.isPossible("Sure"))
+        #expect(!SearchDirective.isPossible("Press ⌘⇧."))
+        #expect(!SearchDirective.isPossible("Search the web for it")) // case matters: normal prose passes through
+    }
+
+    @Test func parsesTitles() {
+        #expect(SearchDirective.titles("SEARCH: macOS | macOS version history") == ["macOS", "macOS version history"])
+        #expect(SearchDirective.titles("`SEARCH: Swift (programming language)`") == ["Swift (programming language)"])
+        #expect(SearchDirective.titles("SEARCH: a | b | c") == ["a", "b"])
+        #expect(SearchDirective.titles("SEARCH") == [])
+        #expect(SearchDirective.titles("Canberra.") == nil)
+        #expect(SearchDirective.titles("SEARCH: x\nmore text") == nil)
     }
 }
 

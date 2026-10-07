@@ -107,12 +107,9 @@ enum SelfTest {
     }
 
     private static func unloadModel() {
-        Ollama.shared.resetWarmUpThrottle()
-        var req = URLRequest(url: URL(string: Settings.ollamaHost + "/api/generate")!)
-        req.httpMethod = "POST"
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": Settings.aiModel, "keep_alive": 0])
+        LlamaServer.shared.resetWarmUpThrottle()
         var finished = false
-        URLSession.shared.dataTask(with: req) { _, _, _ in finished = true }.resume()
+        LlamaServer.shared.unload { finished = true }
         spin(10) { finished }
         spin(1)
     }
@@ -125,6 +122,18 @@ enum SelfTest {
         spin(typingDelay)
         let t1 = Date()
         launcher.debugActivateFirst()
+        report(launcher, query, typingDelay: typingDelay, t0: t0, t1: t1, snapshot: snapshot)
+    }
+
+    /// ⇥ follow-up on the current answer.
+    private static func followUp(_ launcher: LauncherController, _ text: String, snapshot: String?) {
+        let t = Date()
+        launcher.debugFollowUp(text)
+        report(launcher, "  ↳ " + text, typingDelay: 0, t0: t, t1: t, snapshot: snapshot)
+    }
+
+    private static func report(_ launcher: LauncherController, _ label: String, typingDelay: Double,
+                               t0: Date, t1: Date, snapshot: String?) {
         var firstToken: Double?
         spin(120) {
             if firstToken == nil, !launcher.debugAnswerText.isEmpty { firstToken = Date().timeIntervalSince(t1) }
@@ -133,22 +142,36 @@ enum SelfTest {
         spin(0.1)
         let total = Date().timeIntervalSince(t1)
         print(String(format: "  %-34@ typed %.1fs → first token %@ after ↩, done %.1fs (since typing %.1fs)",
-                     query as NSString, typingDelay,
+                     label as NSString, typingDelay,
                      firstToken.map { String(format: "%.2fs", $0) } ?? "–", total, Date().timeIntervalSince(t0)))
         let answer = launcher.debugAnswerText.trimmingCharacters(in: .whitespacesAndNewlines)
         print("    " + (answer.isEmpty ? "(no text)" : answer.replacingOccurrences(of: "\n", with: "\n    ")))
+        print("    [\(launcher.debugAnswerStatus)]")
+        if launcher.debugAnswerStatus == "Failed" { print("    error: " + launcher.debugAnswerDisplayed.prefix(200)) }
         if let snapshot, let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             let url = URL(fileURLWithPath: CommandLine.arguments[i + 1]).appendingPathComponent(snapshot)
             try? launcher.snapshotCurrentPNG()?.write(to: url)
         }
     }
 
+    /// A fake screenshot: an error dialog's text, for the image transforms.
+    private static func sampleScreenshot() -> NSImage {
+        NSImage(size: NSSize(width: 520, height: 140), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 22), .foregroundColor: NSColor.black]
+            ("Fehler: Die Datei „Bericht.pdf“ konnte nicht geöffnet werden, weil Sie nicht die nötigen Zugriffsrechte haben." as NSString)
+                .draw(in: rect.insetBy(dx: 16, dy: 16), withAttributes: attrs)
+            return true
+        }
+    }
+
     private static func aiTest() {
-        let ollama = Ollama.shared
-        ollama.refreshStatus()
-        spin(2) { ollama.status != .unknown }
-        print("ai: ollama \(ollama.status), model \(ollama.model)")
-        guard ollama.status == .available else { return }
+        let backend = AI.backend
+        backend.refreshStatus()
+        spin(2) { backend.status != .unknown }
+        print("ai: \(Settings.aiBackend) \(backend.status), model \(backend.model)")
+        guard backend.status == .available else { return }
 
         let launcher = LauncherController()
         launcher.ai.clipboardText = {
@@ -156,30 +179,89 @@ enum SelfTest {
                 + "untill next week because their is still some issues with the database migration"
         }
 
-        print("cold (model unloaded, ↩ pressed immediately):")
-        unloadModel()
-        run(launcher, "? regex for an ipv4 address", typingDelay: 0, snapshot: nil)
+        // --ai-new-only: just the follow-up / image / instruction / fallback checks (saves free-tier quota).
+        if CommandLine.arguments.contains("--ai-new-only") { return newFeatures(launcher) }
 
-        print("warm-up on '?' (model unloaded, 2.5s of typing before ↩):")
-        unloadModel()
+        let local = Settings.aiBackend == .local
+        if local {
+            print("cold (model unloaded, ↩ pressed immediately):")
+            unloadModel()
+            run(launcher, "? regex for an ipv4 address", typingDelay: 0, snapshot: nil)
+
+            print("warm-up on '?' (model unloaded, 2.5s of typing before ↩):")
+            unloadModel()
+        } else {
+            print("first request (connection warmed up while typing):")
+        }
         run(launcher, "? jq select objects where key email exists", typingDelay: 2.5, snapshot: "ai-ask.png")
 
-        print("already loaded:")
+        print(local ? "already loaded:" : "warm connection:")
         run(launcher, "? how do I flush the dns cache on macos", typingDelay: 0.3, snapshot: nil)
         run(launcher, "fix", typingDelay: 0.3, snapshot: "ai-fix.png")
         run(launcher, "translate pl", typingDelay: 0.3, snapshot: nil)
         run(launcher, "summarize", typingDelay: 0.3, snapshot: nil)
 
+        newFeatures(launcher)
+
+        spin(30) // let the free-tier per-minute quota recover before the lookups (2 requests each)
+        print("current information (Wikipedia lookup):")
+        run(launcher, "? latest macos version", typingDelay: 0.3, snapshot: "ai-lookup.png")
+        run(launcher, "? is swift 6.4 released", typingDelay: 0.3, snapshot: nil)
+        run(launcher, "? newest iphone model", typingDelay: 0.3, snapshot: nil)
+        run(launcher, "? who won the last f1 race", typingDelay: 0.3, snapshot: nil)
+        run(launcher, "? show hidden files in finder", typingDelay: 0.3, snapshot: nil) // no lookup needed
+
         print("error path (missing model):")
-        let saved = UserDefaults.standard.object(forKey: "aiModel")
-        Settings.aiModel = "no-such-model:1b"
+        let key = local ? "aiModel" : "googleModel"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set("no-such-model-1b", forKey: key)
         run(launcher, "? hello", typingDelay: 0, snapshot: "ai-error.png")
-        UserDefaults.standard.set(saved, forKey: "aiModel") // nil removes it again
+        UserDefaults.standard.set(saved, forKey: key) // nil removes it again
+
+        print("history (↑ in an empty field):")
+        for row in launcher.debugHistoryRows().prefix(6) { print("  " + row.prefix(140)) }
 
         print("rows:")
         for q in ["?", "fi", "tr de", "translate", "safari"] {
             let titles = launcher.ai.results(for: q).map { "\($0.title) [\($0.subtitle ?? "")]" }
             print("  \(q) → \(titles)")
+        }
+    }
+
+    private static func newFeatures(_ launcher: LauncherController) {
+        print("fix shows a diff; > applies any instruction:")
+        run(launcher, "fix", typingDelay: 0.3, snapshot: "ai-fix-diff.png")
+        run(launcher, "> make it a numbered list of facts", typingDelay: 0.3, snapshot: nil)
+
+        run(launcher, "? zsh loop that renames every .jpeg in a folder to .jpg", typingDelay: 0.3, snapshot: "ai-code.png")
+
+        print("follow-up:")
+        run(launcher, "? how do I find files larger than 1GB", typingDelay: 0.3, snapshot: nil)
+        followUp(launcher, "only in Downloads, sorted by size", snapshot: "ai-followup.png")
+        run(launcher, "formal", typingDelay: 0.3, snapshot: nil)
+        followUp(launcher, "shorter, one sentence", snapshot: nil)
+
+        print("clipboard image:")
+        let savedText = launcher.ai.clipboardText
+        launcher.ai.clipboardText = { nil }
+        launcher.ai.clipboardImage = { sampleScreenshot() }
+        launcher.ai.resetClipboardCache()
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count,
+           let jpeg = AIProvider.debugJPEG(sampleScreenshot()) {
+            try? jpeg.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]).appendingPathComponent("sent-image.jpg"))
+        }
+        print("  rows for 'fix': \(launcher.debugRows(for: "fix"))")
+        run(launcher, "translate", typingDelay: 0.3, snapshot: nil)
+        run(launcher, "explain", typingDelay: 0.3, snapshot: "ai-image.png")
+        launcher.ai.clipboardText = savedText
+        launcher.ai.clipboardImage = { nil }
+        launcher.ai.resetClipboardCache()
+
+        print("nothing matches → ask AI or search the web:")
+        print("  \(launcher.debugRows(for: "how many weeks until christmas"))")
+        _ = launcher.snapshotPNG(query: "how many weeks until christmas")
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
+            try? launcher.snapshotCurrentPNG()?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]).appendingPathComponent("fallback.png"))
         }
     }
 }

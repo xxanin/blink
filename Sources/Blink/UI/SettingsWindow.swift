@@ -1,13 +1,21 @@
 import AppKit
+import BlinkCore
 
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     /// Called with the new combo; returns false if it couldn't be registered.
     var onHotkeyChange: (KeyCombo) -> Bool = { _ in true }
     var onRecordingChange: (Bool) -> Void = { _ in }
 
     private let recorder = HotkeyRecorder()
     private let currencyPopup = NSPopUpButton()
+    private let backendPopup = NSPopUpButton()
     private let modelPopup = NSPopUpButton()
+    private let keyField = NSSecureTextField()
+    private let searchPopup = NSPopUpButton()
+    private let searchField = NSTextField()
+    private let selectionCheckbox = NSButton(checkboxWithTitle: "Transforms use the selected text", target: nil, action: nil)
+    private let accessButton = NSButton(title: "Grant Accessibility Access…", target: nil, action: nil)
+    private let clearHistoryButton = NSButton(title: "Clear Answer History", target: nil, action: nil)
     private let loginCheckbox = NSButton(checkboxWithTitle: "Launch Blink at login", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "")
 
@@ -25,7 +33,12 @@ final class SettingsWindowController: NSWindowController {
     func present(message: String? = nil) {
         recorder.combo = Settings.hotkey
         reloadCurrencies()
+        backendPopup.selectItem(at: Settings.aiBackend == .google ? 1 : 0)
+        keyField.stringValue = Settings.googleAPIKey
         reloadModels()
+        reloadSearchEngine()
+        selectionCheckbox.state = Settings.useSelection ? .on : .off
+        accessButton.isHidden = Selection.isTrusted || !Settings.useSelection
         loginCheckbox.state = LoginItem.isEnabled ? .on : .off
         setStatus(message, isError: message != nil)
         window?.center()
@@ -53,6 +66,27 @@ final class SettingsWindowController: NSWindowController {
 
         currencyPopup.target = self
         currencyPopup.action = #selector(currencyChanged)
+        backendPopup.addItems(withTitles: ["Local (llama.cpp)", "Google AI Studio"])
+        backendPopup.target = self
+        backendPopup.action = #selector(backendChanged)
+        keyField.placeholderString = "Google AI Studio API key"
+        keyField.delegate = self
+        searchPopup.addItems(withTitles: SearchEngine.presets.map(\.name) + ["Custom"])
+        searchPopup.target = self
+        searchPopup.action = #selector(searchEngineChanged)
+        searchField.placeholderString = "https://example.com/search?q=%s"
+        searchField.font = .systemFont(ofSize: 11)
+        searchField.delegate = self
+        selectionCheckbox.target = self
+        selectionCheckbox.action = #selector(selectionChanged)
+        accessButton.bezelStyle = .inline
+        accessButton.controlSize = .small
+        accessButton.target = self
+        accessButton.action = #selector(grantAccess)
+        clearHistoryButton.bezelStyle = .inline
+        clearHistoryButton.controlSize = .small
+        clearHistoryButton.target = self
+        clearHistoryButton.action = #selector(clearHistory)
         modelPopup.target = self
         modelPopup.action = #selector(modelChanged)
         loginCheckbox.target = self
@@ -72,7 +106,14 @@ final class SettingsWindowController: NSWindowController {
         let grid = NSGridView(views: [
             [label("Shortcut:"), recorder],
             [label("Convert to:"), currencyPopup],
+            [label("AI:"), backendPopup],
             [label("AI model:"), modelPopup],
+            [label("API key:"), keyField],
+            [label("Search with:"), searchPopup],
+            [NSGridCell.emptyContentView, searchField],
+            [label("Selection:"), selectionCheckbox],
+            [NSGridCell.emptyContentView, accessButton],
+            [NSGridCell.emptyContentView, clearHistoryButton],
             [NSGridCell.emptyContentView, loginCheckbox],
             [NSGridCell.emptyContentView, status],
             [NSGridCell.emptyContentView, credit],
@@ -93,6 +134,8 @@ final class SettingsWindowController: NSWindowController {
             grid.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -30),
             content.widthAnchor.constraint(equalToConstant: 440),
             modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
+            keyField.widthAnchor.constraint(equalToConstant: 260),
+            searchField.widthAnchor.constraint(equalToConstant: 300),
         ])
         window?.contentView = content
     }
@@ -115,13 +158,21 @@ final class SettingsWindowController: NSWindowController {
         currencyPopup.selectItem(withTitle: Settings.defaultCurrency)
     }
 
-    /// Installed Ollama models; the current choice stays listed even if Ollama is off.
+    /// Models llama-server offers (the current choice stays listed even if it is off), or the Google models.
     private func reloadModels() {
+        let google = Settings.aiBackend == .google
+        keyField.isEnabled = google
+        if google {
+            modelPopup.removeAllItems()
+            modelPopup.addItems(withTitles: Array(Set(Gemini.models + [Settings.googleModel])).sorted())
+            modelPopup.selectItem(withTitle: Settings.googleModel)
+            return
+        }
         let current = Settings.aiModel
         modelPopup.removeAllItems()
         modelPopup.addItem(withTitle: current)
-        Ollama.shared.listModels { [weak self] names in
-            guard let self else { return }
+        LlamaServer.shared.listModels { [weak self] names in
+            guard let self, Settings.aiBackend == .local else { return }
             var all = Set(names)
             all.insert(current)
             self.modelPopup.removeAllItems()
@@ -130,8 +181,60 @@ final class SettingsWindowController: NSWindowController {
         }
     }
 
+    @objc private func backendChanged() {
+        Settings.aiBackend = backendPopup.indexOfSelectedItem == 1 ? .google : .local
+        AI.backend.refreshStatus()
+        reloadModels()
+    }
+
     @objc private func modelChanged() {
-        if let name = modelPopup.titleOfSelectedItem { Settings.aiModel = name }
+        guard let name = modelPopup.titleOfSelectedItem else { return }
+        if Settings.aiBackend == .google { Settings.googleModel = name } else { Settings.aiModel = name }
+    }
+
+    func controlTextDidChange(_ note: Notification) {
+        if note.object as? NSTextField === keyField {
+            Settings.googleAPIKey = keyField.stringValue
+            Gemini.shared.refreshStatus()
+        } else if note.object as? NSTextField === searchField, searchField.stringValue.contains("%s") {
+            Settings.searchEngine = SearchEngine.forTemplate(searchField.stringValue)
+            selectSearchPreset()
+        }
+    }
+
+    private func reloadSearchEngine() {
+        searchField.stringValue = Settings.searchEngine.template
+        selectSearchPreset()
+    }
+
+    private func selectSearchPreset() {
+        let i = SearchEngine.presets.firstIndex { $0.template == Settings.searchEngine.template }
+        searchPopup.selectItem(at: i ?? SearchEngine.presets.count) // "Custom"
+    }
+
+    @objc private func searchEngineChanged() {
+        let i = searchPopup.indexOfSelectedItem
+        if SearchEngine.presets.indices.contains(i) {
+            Settings.searchEngine = SearchEngine.presets[i]
+            searchField.stringValue = Settings.searchEngine.template
+        } else {
+            window?.makeFirstResponder(searchField) // "Custom": edit the URL template
+        }
+    }
+
+    @objc private func selectionChanged() {
+        Settings.useSelection = selectionCheckbox.state == .on
+        if Settings.useSelection, !Selection.isTrusted { Selection.requestAccess() }
+        accessButton.isHidden = Selection.isTrusted || !Settings.useSelection
+    }
+
+    @objc private func grantAccess() {
+        Selection.requestAccess()
+    }
+
+    @objc private func clearHistory() {
+        AnswerHistory.shared.clear()
+        setStatus("Answer history cleared.", isError: false)
     }
 
     @objc private func currencyChanged() {

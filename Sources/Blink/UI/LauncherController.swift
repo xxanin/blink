@@ -5,7 +5,7 @@ import BlinkCore
 final class LauncherController: NSObject {
     let panel = LauncherPanel()
 
-    private let field = NSTextField()
+    private let field = SearchField()
     private let modeIcon = NSImageView()
     private let divider = NSBox()
     private let scroll = NSScrollView()
@@ -20,6 +20,10 @@ final class LauncherController: NSObject {
     private var answerTask: Task<Void, Never>?
     private var answerDone = false
     private var resizePending = false
+    /// ↑ in an empty field: browse earlier "?" answers.
+    private var historyMode = false
+    /// ⇥ on a finished answer: the field takes a follow-up instead of editing the query.
+    private var followUp: (base: AIRequest, answer: String, query: String)?
 
     private let apps = AppProvider()
     private let processes = ProcessProvider()
@@ -36,7 +40,8 @@ final class LauncherController: NSObject {
 
     private static let width: CGFloat = 680
     private static let searchHeight: CGFloat = 58
-    private static let rowHeight: CGFloat = 48
+    private static let rowHeight: CGFloat = 58
+    private static let fieldFont = NSFont.systemFont(ofSize: 26, weight: .regular)
     private static let maxVisibleRows = 8
     private static let listPadding: CGFloat = 6
     private var anchor = NSPoint.zero // top-left of the panel on screen
@@ -55,11 +60,13 @@ final class LauncherController: NSObject {
         _ = timeZones.results(for: "time in utc")
         _ = system.results(for: "wifi")
 
-        Ollama.shared.onStatusChange = { [weak self] in
+        let statusChanged = { [weak self] in
             // Refresh AI rows (status text / visibility) once the health check answers.
             guard let self, self.panel.isVisible, self.answering == nil else { return }
             self.update(keepSelection: true)
         }
+        LlamaServer.shared.onStatusChange = statusChanged
+        Gemini.shared.onStatusChange = statusChanged
     }
 
     // MARK: - Show / hide
@@ -70,7 +77,11 @@ final class LauncherController: NSObject {
 
     func show() {
         if isHiding { finishHide() }
+        // Before the panel takes focus: the selection belongs to the app underneath.
+        let selection = Selection.read()
         providers.forEach { $0.panelWillShow() }
+        ai.selection = selection
+        historyMode = false
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         if let vf = screen?.visibleFrame {
@@ -83,11 +94,14 @@ final class LauncherController: NSObject {
         panel.makeFirstResponder(field)
     }
 
-    func hide() {
+    func hide(then completion: (() -> Void)? = nil) {
         guard panel.isVisible, !isHiding else { return }
         isHiding = true
         panel.ignoresMouseEvents = true
-        shell.animateOut { [weak self] in self?.finishHide() }
+        shell.animateOut { [weak self] in
+            self?.finishHide()
+            completion?()
+        }
     }
 
     private func finishHide() {
@@ -111,7 +125,9 @@ final class LauncherController: NSObject {
         let query = field.stringValue
         let killQuery = Self.killQuery(query)
 
-        if let killQuery {
+        if historyMode {
+            items = historyItems(matching: query.trimmingCharacters(in: .whitespaces))
+        } else if let killQuery {
             items = processes.results(for: killQuery)
         } else {
             let q = query.trimmingCharacters(in: .whitespaces)
@@ -120,10 +136,14 @@ final class LauncherController: NSObject {
                 .flatMap { $0.results(for: q) }
                 .sorted { $0.score > $1.score }
             if items.count > 40 { items.removeLast(items.count - 40) }
+            // Nothing matched: offer to ask the AI or search the web instead.
+            if items.isEmpty, q.count >= 2 {
+                items = [ai.fallbackItem(for: q), WebSearch.item(q)].compactMap { $0 }
+            }
             // "?…" or an exact transform keyword: start loading the model while the user types.
-            if AIProvider.wantsModel(q) { Ollama.shared.warmUp() }
+            if AIProvider.wantsModel(q) { AI.backend.warmUp() }
         }
-        setModeIcon(kill: killQuery != nil)
+        setMode(historyMode ? .history : killQuery != nil ? .kill : .search)
 
         table.reloadData()
         if !items.isEmpty {
@@ -153,7 +173,43 @@ final class LauncherController: NSObject {
             update()
         case .ai(let request):
             startAnswer(request)
+        case .showAnswer(let entry):
+            showStoredAnswer(entry)
         }
+    }
+
+    // MARK: - History
+
+    private func historyItems(matching query: String) -> [ResultItem] {
+        let icon = Icons.tile("clock.arrow.circlepath", .systemGray)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return AnswerHistory.shared.entries.compactMap { entry in
+            let score = query.isEmpty ? 1 : FuzzyMatcher.score(query, entry.question)
+            guard let score else { return nil }
+            let firstLine = AnswerText.copyText(entry.answer).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return ResultItem(title: entry.question,
+                              subtitle: formatter.localizedString(for: entry.date, relativeTo: Date()) + " · " + firstLine,
+                              icon: .image(icon), actionHint: "Show", score: score,
+                              perform: { _ in .showAnswer(entry) })
+        }.sorted { query.isEmpty ? false : $0.score > $1.score }
+    }
+
+    /// Reopens an earlier answer as if it had just finished — copy, follow up and ⌘↩ all work.
+    private func showStoredAnswer(_ entry: AnswerHistory.Entry) {
+        answerTask?.cancel()
+        let request = AIRequest(title: entry.question, icon: AIProvider.askIcon,
+                                system: AIProvider.askSystemPrompt(lookup: true), prompt: entry.question,
+                                maxTokens: 768, rawCopy: false, question: entry.question)
+        answering = request
+        answerDone = true
+        answerView.start(request, model: entry.model)
+        answerView.append(entry.answer)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        answerView.finish(model: entry.model, stats: AIStats(seconds: entry.seconds, tokens: 0), request: request,
+                          sources: entry.sources, note: "from history, " + formatter.localizedString(for: entry.date, relativeTo: Date()))
+        setAnswerVisible(true)
     }
 
     // MARK: - Answer mode
@@ -162,31 +218,134 @@ final class LauncherController: NSObject {
         answerTask?.cancel()
         answering = request
         answerDone = false
-        answerView.start(request, model: Ollama.shared.model)
+        let backend = AI.backend
+        let start = Date()
+        answerView.start(request, model: backend.model)
         setAnswerVisible(true)
-        answerTask = Ollama.shared.chat(
-            system: request.system, prompt: request.prompt, maxTokens: request.maxTokens,
+        // A "?" reply that might be a `SEARCH:` directive is held back until it clearly isn't one.
+        var held: String? = request.question == nil ? nil : ""
+        answerTask = backend.chat(
+            system: request.system, prompt: request.prompt, image: request.image, maxTokens: request.maxTokens,
             onText: { [weak self] chunk in
                 guard let self, self.answering != nil else { return }
-                self.answerView.append(chunk)
-                self.scheduleResize()
+                guard let h = held.map({ $0 + chunk }) else { return self.showAnswerText(chunk) }
+                if SearchDirective.isPossible(h) { held = h; return }
+                held = nil
+                self.showAnswerText(h)
             },
             completion: { [weak self] result in
                 guard let self, self.answering != nil else { return }
-                switch result {
-                case .success(let stats):
-                    self.answerDone = true
-                    self.answerView.finish(model: Ollama.shared.model, stats: stats, rawCopy: request.rawCopy)
-                case .failure(let error):
-                    self.answerView.fail(error.localizedDescription)
+                if case .success = result, let h = held, let question = request.question {
+                    if let titles = SearchDirective.titles(h) {
+                        return self.lookUp(question, titles: titles, request: request, start: start)
+                    }
+                    self.showAnswerText(h)
                 }
-                self.resize()
+                self.finishAnswer(result, model: backend.model, request: request, start: start)
             })
+    }
+
+    private func showAnswerText(_ text: String) {
+        answerView.append(text)
+        scheduleResize()
+    }
+
+    /// - Parameter record: keep "?" answers in the history (not Blink's own "search the web" notes).
+    private func finishAnswer(_ result: Result<AIStats, Error>, model: String, request: AIRequest,
+                              start: Date, sources: [String] = [], record: Bool = true) {
+        switch result {
+        case .success(let stats):
+            answerDone = true
+            let total = AIStats(seconds: Date().timeIntervalSince(start), tokens: stats.tokens)
+            answerView.finish(model: model, stats: total, request: request, sources: sources)
+            let answer = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if record, request.question != nil, !answer.isEmpty {
+                AnswerHistory.shared.add(.init(question: request.historyTitle, answer: answer, model: model,
+                                               seconds: total.seconds, sources: sources, date: Date()))
+            }
+        case .failure(let error):
+            answerView.fail(error.localizedDescription)
+        }
+        resize()
+    }
+
+    /// The model asked for current information: find the Wikipedia articles it named and let Gemini read them.
+    /// Other models (local, Gemma) pick outdated articles and are slow with long pages, so they just get
+    /// the ⌘↩ hint — an outdated answer with a source attached is worse than none.
+    private func lookUp(_ question: String, titles: [String], request: AIRequest, start: Date) {
+        let backend = AI.backend
+        let done: (String) -> Void = { [weak self] message in
+            guard let self else { return }
+            self.showAnswerText(message)
+            self.finishAnswer(.success(AIStats(seconds: 0, tokens: 0)), model: backend.model, request: request,
+                              start: start, record: false)
+        }
+        let engine = Settings.searchEngine.name
+        guard let gemini = backend as? Gemini, gemini.canReadURLs else {
+            return done("This needs current information. Press ⌘↩ to search \(engine).")
+        }
+        answerView.setStatus(titles.isEmpty ? "Searching Wikipedia…" : "Reading Wikipedia: \(titles.joined(separator: ", "))…")
+        answerTask = Task { @MainActor [weak self] in
+            let found = await Wikipedia.resolve(titles, fallback: question)
+            guard let self, !Task.isCancelled, self.answering != nil else { return }
+            guard !found.isEmpty else { return done("I couldn't find this on Wikipedia. Press ⌘↩ to search \(engine).") }
+            let urls = found.map { Wikipedia.url(for: $0).absoluteString }.joined(separator: "\n")
+            // request.prompt, not just the question: a follow-up carries the earlier exchange.
+            self.answerTask = gemini.chat(
+                system: AIProvider.groundedSystemPrompt(), prompt: request.prompt + "\n\n" + urls,
+                maxTokens: request.maxTokens, readURLs: true,
+                onText: { [weak self] chunk in
+                    guard let self, self.answering != nil else { return }
+                    self.showAnswerText(chunk)
+                },
+                completion: { [weak self] result in
+                    guard let self, self.answering != nil else { return }
+                    self.finishAnswer(result, model: backend.model, request: request, start: start, sources: found)
+                })
+        }
+    }
+
+    /// ⌘↩ on a "?" answer: search the web for the question.
+    private func searchWeb() -> Bool {
+        guard let question = answering?.question else { return false }
+        WebSearch.open(question)
+        hide()
+        return true
+    }
+
+    // MARK: - Follow-up
+
+    private func enterFollowUp() {
+        guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
+        followUp = (request, answerView.text, field.stringValue)
+        field.stringValue = ""
+        setMode(.followUp)
+        answerView.setHint("↩ Send · esc Cancel")
+        focusField()
+    }
+
+    private func leaveFollowUp() {
+        guard let followUp else { return }
+        self.followUp = nil
+        field.stringValue = followUp.query
+        setMode(.search)
+        answerView.setHint(AnswerView.hints(for: followUp.base, text: answerView.text))
+        focusField()
+    }
+
+    private func sendFollowUp() {
+        guard let followUp else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { NSSound.beep(); return }
+        self.followUp = nil
+        setMode(.search)
+        startAnswer(AIProvider.followUp(to: followUp.base, answer: followUp.answer, text: text))
     }
 
     /// Leaves answer mode (cancelling any running request) and shows the results again.
     private func exitAnswer() {
         guard answering != nil else { return }
+        if followUp != nil { followUp = nil; setMode(.search) }
         answerTask?.cancel()
         answerTask = nil
         answering = nil
@@ -201,11 +360,17 @@ final class LauncherController: NSObject {
         field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
     }
 
-    private func copyAnswer() {
+    /// ↩: paste over the selection the text came from, or copy. ⌥↩ (`copyOnly`) always copies.
+    private func useAnswer(copyOnly: Bool) {
         guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
-        let text = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        Pasteboard.copy(request.rawCopy ? text : AnswerText.copyText(text))
-        hide()
+        let raw = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = request.rawCopy ? raw : AnswerText.copyText(raw)
+        if let selection = request.replaces, !copyOnly {
+            hide { selection.replace(with: text) }
+        } else {
+            Pasteboard.copy(text)
+            hide()
+        }
     }
 
     private func setAnswerVisible(_ visible: Bool) {
@@ -260,8 +425,30 @@ final class LauncherController: NSObject {
     func debugActivateFirst() { activate(row: 0, alternate: false) }
     var debugAnswerFinished: Bool { answering == nil || answerDone || answerTask == nil || answerView.isFailed }
     var debugAnswerText: String { answerView.text }
+    var debugAnswerStatus: String { answerView.statusText }
+    var debugAnswerDisplayed: String { answerView.displayedText }
     func debugSetQuery(_ q: String) { field.stringValue = q; controlTextDidChange(Notification(name: .init(""))) }
     func debugMoveSelection(_ delta: Int) { moveSelection(delta) }
+    func debugRows(for query: String) -> [String] {
+        exitAnswer()
+        field.stringValue = query
+        update()
+        return items.map { $0.title + ($0.subtitle.map { " [\($0)]" } ?? "") }
+    }
+    func debugHistoryRows() -> [String] {
+        exitAnswer()
+        field.stringValue = ""
+        historyMode = true
+        update()
+        defer { historyMode = false }
+        return items.map { $0.title + ($0.subtitle.map { " [\($0)]" } ?? "") }
+    }
+    /// Tab, type `text`, ↩.
+    func debugFollowUp(_ text: String) {
+        enterFollowUp()
+        field.stringValue = text
+        sendFollowUp()
+    }
 
     func snapshotCurrentPNG() -> Data? {
         let view = shell.card
@@ -275,7 +462,10 @@ final class LauncherController: NSObject {
 
     private func resize() {
         if answering != nil {
-            let height = Self.searchHeight + 1 + answerView.preferredHeight(panelWidth: Self.width)
+            // Grow down to near the bottom of the screen before the answer starts scrolling.
+            let bottom = (panel.screen ?? NSScreen.main)?.visibleFrame.minY ?? 0
+            let room = anchor.y - bottom - 24 - Self.searchHeight - 1
+            let height = Self.searchHeight + 1 + answerView.preferredHeight(panelWidth: Self.width, maxHeight: room)
             divider.isHidden = false
             setCardFrame(height: height)
             return
@@ -294,14 +484,24 @@ final class LauncherController: NSObject {
         panel.setFrame(card.insetBy(dx: -CardShell.margin, dy: -CardShell.margin), display: true)
     }
 
-    private func setModeIcon(kill: Bool) {
-        let name = kill ? "xmark.octagon" : "magnifyingglass"
-        guard modeIcon.toolTip != name else { return }
-        modeIcon.toolTip = name
-        modeIcon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 18, weight: .medium))
-        modeIcon.contentTintColor = kill ? .systemRed : .secondaryLabelColor
-        field.placeholderString = kill ? "Process name or PID…" : "Search…"
+    private enum Mode { case search, kill, history, followUp }
+
+    private func setMode(_ mode: Mode) {
+        let (symbol, tint, placeholder): (String, NSColor, String) = switch mode {
+        case .search: ("magnifyingglass", .secondaryLabelColor, "Search…")
+        case .kill: ("xmark.octagon", .systemRed, "Process name or PID…")
+        case .history: ("clock.arrow.circlepath", .secondaryLabelColor,
+                        AnswerHistory.shared.entries.isEmpty ? "No answers yet — ask with ?" : "Search earlier answers…")
+        case .followUp: ("bubble.left", .secondaryLabelColor, "Ask a follow-up…")
+        }
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: Self.fieldFont, .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        guard modeIcon.toolTip != symbol else { return }
+        modeIcon.toolTip = symbol
+        modeIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 21, weight: .medium))
+        modeIcon.contentTintColor = tint
     }
 
     private func buildUI() {
@@ -310,12 +510,12 @@ final class LauncherController: NSObject {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 22, weight: .regular)
+        field.font = Self.fieldFont
         field.cell?.usesSingleLineMode = true
         field.cell?.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
         field.delegate = self
-        setModeIcon(kill: false)
+        setMode(.search)
 
         divider.boxType = .separator
 
@@ -359,7 +559,7 @@ final class LauncherController: NSObject {
         NSLayoutConstraint.activate([
             modeIcon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
             modeIcon.centerYAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight / 2),
-            modeIcon.widthAnchor.constraint(equalToConstant: 22),
+            modeIcon.widthAnchor.constraint(equalToConstant: 26),
             field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12),
             field.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
             field.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
@@ -387,7 +587,7 @@ final class LauncherController: NSObject {
         panel.keyEquivalentHandler = { [weak self] in self?.handleKeyEquivalent($0) ?? false }
         panel.cancelHandler = { [weak self] in
             guard let self else { return }
-            if self.answering != nil { self.exitAnswer() } else { self.hide() }
+            if self.followUp != nil { self.leaveFollowUp() } else if self.answering != nil { self.exitAnswer() } else { self.hide() }
         }
     }
 
@@ -434,10 +634,16 @@ final class LauncherController: NSObject {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command), let key = event.charactersIgnoringModifiers else { return false }
         if let n = Int(key), (1...9).contains(n) {
-            if answering == nil { activate(row: n - 1, alternate: flags.contains(.option)) }
+            if answering == nil {
+                activate(row: n - 1, alternate: flags.contains(.option))
+            } else if let url = answerView.sourceURL(n - 1) {
+                NSWorkspace.shared.open(url)
+                hide()
+            }
             return true
         }
         switch key {
+        case "\r": return answering != nil && searchWeb()
         case ",": hide(); onOpenSettings(); return true
         case "w", "q": hide(); return true
         default: return false
@@ -449,6 +655,7 @@ final class LauncherController: NSObject {
 
 extension LauncherController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
+        if followUp != nil { return } // typing a follow-up keeps the answer on screen
         exitAnswer() // editing the query abandons the current answer
         update()
     }
@@ -459,7 +666,12 @@ extension LauncherController: NSTextFieldDelegate {
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(1)
         case #selector(NSResponder.moveUp(_:)):
-            moveSelection(-1)
+            if field.stringValue.isEmpty, !historyMode {
+                historyMode = true
+                update()
+            } else {
+                moveSelection(-1)
+            }
         case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
             moveSelection(Self.maxVisibleRows)
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
@@ -469,7 +681,15 @@ extension LauncherController: NSTextFieldDelegate {
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩
             activate(row: table.selectedRow, alternate: true)
         case #selector(NSResponder.cancelOperation(_:)):
-            if field.stringValue.isEmpty { hide() } else { field.stringValue = ""; update() }
+            if !field.stringValue.isEmpty {
+                field.stringValue = ""
+                update()
+            } else if historyMode {
+                historyMode = false
+                update()
+            } else {
+                hide()
+            }
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
             break
         default:
@@ -480,10 +700,12 @@ extension LauncherController: NSTextFieldDelegate {
 
     private func handleAnswerCommand(_ sel: Selector) -> Bool {
         switch sel {
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-            copyAnswer()
+        case #selector(NSResponder.insertNewline(_:)):
+            if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: false) }
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩
+            if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: true) }
         case #selector(NSResponder.cancelOperation(_:)):
-            exitAnswer()
+            if followUp != nil { leaveFollowUp() } else { exitAnswer() }
         case #selector(NSResponder.moveDown(_:)):
             answerView.scroll(by: 1)
         case #selector(NSResponder.moveUp(_:)):
@@ -492,7 +714,9 @@ extension LauncherController: NSTextFieldDelegate {
             answerView.scroll(by: 8)
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
             answerView.scroll(by: -8)
-        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+        case #selector(NSResponder.insertTab(_:)):
+            if followUp == nil { enterFollowUp() }
+        case #selector(NSResponder.insertBacktab(_:)):
             break
         default:
             return false
@@ -528,6 +752,22 @@ extension LauncherController: NSTableViewDataSource, NSTableViewDelegate {
 extension LauncherController: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         hide()
+    }
+}
+
+/// Search field with a caret in the text color (white in dark mode) instead of the accent color.
+private final class SearchField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { CaretCell.self }
+        set {}
+    }
+
+    private final class CaretCell: NSTextFieldCell {
+        override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
+            let editor = super.setUpFieldEditorAttributes(textObj)
+            (editor as? NSTextView)?.insertionPointColor = .labelColor
+            return editor
+        }
     }
 }
 

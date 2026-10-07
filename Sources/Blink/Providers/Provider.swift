@@ -11,6 +11,7 @@ struct ResultItem {
         case refresh           // keep panel open, re-run the current query
         case setQuery(String)
         case ai(AIRequest)     // stream a model reply into the panel
+        case showAnswer(AnswerHistory.Entry) // reopen an earlier answer
     }
 
     var title: String
