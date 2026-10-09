@@ -93,12 +93,12 @@ final class AnswerView: NSView {
         hint.stringValue = Self.hints(for: request, text: text)
     }
 
-    /// The footer's keyboard hints, e.g. "↩ Replace · ⌥↩ Copy · ⇥ Follow up · esc Back".
+    /// The footer's keyboard hints, e.g. "↩ Replace · ⇧↩ Copy · ⇥ Follow up · esc Back".
     static func hints(for request: AIRequest, text: String) -> String {
         let copy = !request.rawCopy && AnswerText.hasSingleCodeBlock(text) ? "Copy Code" : "Copy"
         let parts: [String?] = text.isEmpty ? ["esc Back"] : [
             request.replaces != nil ? "↩ Replace" : "↩ \(copy)",
-            request.replaces != nil ? "⌥↩ \(copy)" : nil,
+            request.replaces != nil ? "⇧↩ \(copy)" : nil,
             request.allowsFollowUp ? "⇥ Follow up" : nil,
             request.question != nil ? "⌘↩ \(Settings.searchEngine.name)" : nil,
             "esc Back",

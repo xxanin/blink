@@ -59,7 +59,7 @@ final class ProcessProvider: Provider {
             title: p.name,
             subtitle: parts.joined(separator: " · "),
             icon: icon,
-            actionHint: p.app != nil ? "Quit · ⌥ Force Quit" : "Kill · ⌥ Kill -9",
+            actionHint: p.app != nil ? "Quit · ⇧ Force Quit" : "Kill · ⇧ Kill -9",
             score: score,
             perform: { [weak self] force in
                 self?.kill(p, force: force) ?? .hide

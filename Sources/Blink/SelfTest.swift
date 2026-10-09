@@ -39,10 +39,20 @@ enum SelfTest {
         print(String(format: "processes: %d listed in %.1fms; top: ", all.count, Date().timeIntervalSince(t) * 1000)
               + all.prefix(3).map(\.title).joined(separator: ", "))
         print("kill finder → " + (procs.results(for: "finder").first.map { "\($0.title) [\($0.subtitle ?? "")]" } ?? "none"))
+        let fileStart = Date()
+        let files = FileProvider()
+        while files.indexedCount == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        print(String(format: "files: %d indexed in %.0fms", files.indexedCount ?? 0, Date().timeIntervalSince(fileStart) * 1000))
+        for q in ["", "downloads", "rezero", "kuroko 05", "blink", "pdf", "resume"] {
+            let t = Date()
+            let rows = files.results(for: q).sorted { $0.score > $1.score }
+            print(String(format: "f %@  %.1fms  %d matches  ", q, Date().timeIntervalSince(t) * 1000, rows.count)
+                  + rows.prefix(3).map { "\($0.title) [\($0.subtitle ?? "")]" }.joined(separator: " | "))
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             let dir = CommandLine.arguments[i + 1]
             let launcher = LauncherController()
-            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ")] {
+            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ch"), ("ask", "? flush dns cache"), ("instruct", "> "), ("files", "f ")] {
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
                 try? launcher.snapshotPNG(query: q)?.write(to: url)
                 print("snapshot → \(url.path)")

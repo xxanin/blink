@@ -39,6 +39,7 @@ final class ScriptProvider: Provider {
                 icon: .image(Self.icon(script)),
                 actionHint: script.header.mode == .output ? "Show" : "Run",
                 score: best + 15 * log2(1 + uses),
+                id: script.path,
                 perform: { _ in
                     var counts = Settings.launchCounts
                     counts[script.path, default: 0] += 1

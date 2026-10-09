@@ -69,6 +69,8 @@ final class CommandProvider: Provider {
     private struct Command {
         let title: String
         let keywords: [String]
+        /// Typing exactly this puts the command first (the prefixes: "kill", "k", "f").
+        var triggers: [String] = []
         let icon: NSImage
         let hint: String
         let run: () -> ResultItem.Outcome
@@ -76,8 +78,11 @@ final class CommandProvider: Provider {
 
     private lazy var commands: [Command] = [
         Command(title: "Kill Process", keywords: ["kill", "force quit", "process", "terminate"],
-                icon: Icons.tile("xmark.octagon.fill", .systemRed), hint: "Choose Process",
+                triggers: ["kill", "k"], icon: Icons.tile("xmark.octagon.fill", .systemRed), hint: "Choose Process",
                 run: { .setQuery("kill ") }),
+        Command(title: "Search Files", keywords: ["files", "folders", "find", "documents"],
+                triggers: ["f"], icon: Icons.tile("folder.fill", .systemBlue), hint: "Search",
+                run: { .setQuery("f ") }),
         Command(title: "Blink Settings", keywords: ["settings", "preferences", "hotkey", "currency"],
                 icon: Icons.tile("gearshape.fill", .systemGray), hint: "Open",
                 run: { [weak self] in self?.openSettings(); return .hide }),
@@ -91,9 +96,10 @@ final class CommandProvider: Provider {
         return commands.compactMap { c in
             let scores = ([c.title] + c.keywords).compactMap { FuzzyMatcher.score(query, $0) }
             guard let best = scores.max() else { return nil }
-            // Slightly below apps with an equal match.
+            // Slightly below apps with an equal match, unless the prefix itself was typed.
+            let score = c.triggers.contains(query.lowercased()) ? 10_000 : best * 0.9
             return ResultItem(title: c.title, subtitle: nil, icon: .image(c.icon), actionHint: c.hint,
-                              score: best * 0.9, perform: { _ in c.run() })
+                              score: score, id: c.title, perform: { _ in c.run() })
         }
     }
 }

@@ -23,7 +23,9 @@ struct ResultItem {
     var score: Double
     /// Larger title — used for calculator/currency answers.
     var prominent = false
-    /// `alternate` is true when ⌥ is held (force quit / SIGKILL).
+    /// Stable identity (app or file path, command title) so picks can be remembered (PickHistory).
+    var id: String? = nil
+    /// `alternate` is true when ⇧ is held: reveal in Finder, force quit, SIGKILL.
     var perform: (_ alternate: Bool) -> Outcome
 }
 

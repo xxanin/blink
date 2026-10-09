@@ -73,12 +73,15 @@ final class AIProvider: Provider {
 
     // MARK: - Items
 
-    static let askIcon = Icons.tile("sparkles", .systemPurple)
+    /// The AI features' color: tiles, the mode icon and the chip. Deep and muted so white glyphs stay crisp
+    /// on the tiles; text and icons use its `readable` variant.
+    static let tint = NSColor(srgbRed: 0.09, green: 0.48, blue: 0.56, alpha: 1)
+    static let askIcon = Icons.tile("sparkles", tint)
 
     private func askItem(_ question: String, score: Double) -> ResultItem {
         guard !question.isEmpty else {
-            return ResultItem(title: "Ask AI…", subtitle: "Type a question after ?", icon: .image(Self.askIcon),
-                              actionHint: "", score: score, perform: { _ in .refresh })
+            return ResultItem(title: "Ask AI…", subtitle: "Type your question", icon: .image(Self.askIcon),
+                              actionHint: "Ask", score: score, perform: { _ in .setQuery("? ") })
         }
         let subtitle = backend.status == .unavailable ? backend.unavailableHint : "Ask \(backend.model)"
         let request = AIRequest(title: question, icon: Self.askIcon, system: Self.askSystemPrompt(lookup: true),
@@ -88,7 +91,7 @@ final class AIProvider: Provider {
     }
 
     private func transformItem(_ t: Transform, score: Double) -> ResultItem {
-        let icon = Icons.tile(Self.symbol(t.kind), .systemPurple)
+        let icon = Icons.tile(Self.symbol(t.kind), Self.tint)
         let (input, preview) = currentInput()
         let fail: (String) -> ResultItem = { msg in
             ResultItem(title: t.title, subtitle: msg, icon: .image(icon), actionHint: "",
@@ -122,13 +125,13 @@ final class AIProvider: Provider {
     }
 
     private func instructItem(_ instruction: String) -> ResultItem {
-        let icon = Icons.tile("wand.and.stars", .systemPurple)
+        let icon = Icons.tile("wand.and.stars", Self.tint)
         let (input, preview) = currentInput()
         guard !instruction.isEmpty, let input else {
             let subtitle = input == nil ? "Select or copy some text or an image first"
-                : "Type an instruction after >, e.g. “> make it a numbered list”"
+                : "Type an instruction, e.g. “make it a numbered list”"
             return ResultItem(title: "Apply Instruction…", subtitle: subtitle, icon: .image(icon),
-                              actionHint: "", score: 10_000, perform: { _ in .refresh })
+                              actionHint: "Instruct", score: 10_000, perform: { _ in .setQuery("> ") })
         }
         let request: AIRequest
         switch input {

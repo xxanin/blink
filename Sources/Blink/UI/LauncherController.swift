@@ -7,6 +7,13 @@ final class LauncherController: NSObject {
 
     private let field = SearchField()
     private let modeIcon = NSImageView()
+    private let chipView = ChipView()
+    private var fieldAfterIcon: NSLayoutConstraint!
+    private var fieldAfterChip: NSLayoutConstraint!
+    /// "? ", "> " or "kill " typed at the start, shown as a chip; `query` puts it back in front of the text.
+    private var chip: QueryPrefix?
+    /// What was typed for the chip ("k" for kill), restored when ⌫ removes it.
+    private var chipTrigger = ""
     private let divider = NSBox()
     private let scroll = NSScrollView()
     private let table = NSTableView()
@@ -32,6 +39,7 @@ final class LauncherController: NSObject {
 
     private let apps = AppProvider()
     private let processes = ProcessProvider()
+    private let files = FileProvider()
     private let calculator = CalculatorProvider()
     private let currency = CurrencyProvider()
     private let units = UnitProvider()
@@ -93,7 +101,7 @@ final class LauncherController: NSObject {
         if let vf = screen?.visibleFrame {
             anchor = NSPoint(x: (vf.midX - Self.width / 2).rounded(), y: (vf.maxY - vf.height * 0.18).rounded())
         }
-        field.stringValue = ""
+        setQuery("")
         update()
         shell.animateIn()
         panel.makeKeyAndOrderFront(nil)
@@ -121,7 +129,7 @@ final class LauncherController: NSObject {
         providers.forEach { $0.panelDidHide() }
         // show() starts from an empty query anyway; resetting now lets AppKit drop the row views
         // and shrink the window's backing store while hidden.
-        field.stringValue = ""
+        setQuery("")
         answerView.clear()
         update()
     }
@@ -130,7 +138,7 @@ final class LauncherController: NSObject {
 
     private func update(keepSelection: Bool = false) {
         let previous = table.selectedRow
-        let query = field.stringValue
+        let query = self.query
         let killQuery = Self.killQuery(query)
 
         if let menu {
@@ -141,11 +149,18 @@ final class LauncherController: NSObject {
             items = historyItems(matching: query.trimmingCharacters(in: .whitespaces))
         } else if let killQuery {
             items = processes.results(for: killQuery)
+        } else if chip == .files {
+            files.refreshIfStale()
+            items = files.results(for: field.stringValue)
+                .map { Self.boosted($0, for: query) }
+                .sorted { $0.score > $1.score }
+            if items.count > 40 { items.removeLast(items.count - 40) }
         } else {
             let q = query.trimmingCharacters(in: .whitespaces)
             let sources: [Provider] = [ai, calculator, currency, units, timeZones, apps, scripts, system, commands]
             items = sources
                 .flatMap { $0.results(for: q) }
+                .map { Self.boosted($0, for: q) }
                 .sorted { $0.score > $1.score }
             if items.count > 40 { items.removeLast(items.count - 40) }
             // Nothing matched: offer to ask the AI or search the web instead.
@@ -155,8 +170,9 @@ final class LauncherController: NSObject {
             // "?…" or an exact transform keyword: start loading the model while the user types.
             if AIProvider.wantsModel(q) { AI.backend.warmUp() }
         }
-        setMode(menu != nil ? .menu : running != nil ? .running
-                : historyMode ? .history : killQuery != nil ? .kill : .search)
+        setMode(menu != nil ? .menu : running != nil ? .running : historyMode ? .history
+                : chip == .ask ? .ask : chip == .instruct ? .instruct : chip == .files ? .files
+                : killQuery != nil ? .kill : .search)
 
         table.reloadData()
         if !items.isEmpty {
@@ -167,6 +183,17 @@ final class LauncherController: NSObject {
         resize()
     }
 
+    /// What you picked for this query before ranks higher (PickHistory).
+    private static func boosted(_ item: ResultItem, for query: String) -> ResultItem {
+        guard let id = item.id else { return item }
+        var item = item
+        item.score += PickHistory.shared.bonus(query, id: id)
+        return item
+    }
+
+    /// ⇧ is the alternate-action modifier (⇧↩, ⇧-click, ⌘⇧1–9).
+    private static var shiftHeld: Bool { NSEvent.modifierFlags.contains(.shift) }
+
     /// "kill chrome" → "chrome"; "kill " → "" (list everything).
     private static func killQuery(_ q: String) -> String? {
         guard q.lowercased().hasPrefix("kill ") else { return nil }
@@ -175,6 +202,7 @@ final class LauncherController: NSObject {
 
     private func activate(row: Int, alternate: Bool) {
         guard items.indices.contains(row) else { return }
+        if let id = items[row].id, menu == nil, !historyMode { PickHistory.shared.record(query, id: id) }
         apply(items[row].perform(alternate))
     }
 
@@ -185,8 +213,8 @@ final class LauncherController: NSObject {
         case .refresh:
             update(keepSelection: true)
         case .setQuery(let s):
-            field.stringValue = s
-            field.currentEditor()?.selectedRange = NSRange(location: (s as NSString).length, length: 0)
+            setQuery(s)
+            focusField()
             update()
         case .ai(let request):
             startAnswer(request)
@@ -206,7 +234,7 @@ final class LauncherController: NSObject {
             return
         }
         running = (process, script)
-        field.stringValue = ""
+        setQuery("")
         startWaiting()
         update()
     }
@@ -272,7 +300,7 @@ final class LauncherController: NSObject {
         runningTimeout?.cancel()
         menu = (prompt, options, reply)
         if panel.isVisible {
-            field.stringValue = ""
+            setQuery("")
             update()
         } else {
             show()
@@ -289,7 +317,7 @@ final class LauncherController: NSObject {
     private func chooseMenu(_ choice: String) -> ResultItem.Outcome {
         endMenu(choice)
         guard let running, running.process.isRunning else { return .hide }
-        field.stringValue = ""
+        setQuery("")
         startWaiting()
         return .refresh
     }
@@ -448,8 +476,8 @@ final class LauncherController: NSObject {
 
     private func enterFollowUp() {
         guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
-        followUp = (request, answerView.text, field.stringValue)
-        field.stringValue = ""
+        followUp = (request, answerView.text, query)
+        setQuery("")
         setMode(.followUp)
         answerView.setHint("↩ Send · esc Cancel")
         focusField()
@@ -458,7 +486,7 @@ final class LauncherController: NSObject {
     private func leaveFollowUp() {
         guard let followUp else { return }
         self.followUp = nil
-        field.stringValue = followUp.query
+        setQuery(followUp.query)
         setMode(.search)
         answerView.setHint(AnswerView.hints(for: followUp.base, text: answerView.text))
         focusField()
@@ -484,6 +512,55 @@ final class LauncherController: NSObject {
         if panel.firstResponder !== field.currentEditor() { focusField() }
     }
 
+    // MARK: - Prefix chip
+
+    private var query: String { (chip?.prefix ?? "") + field.stringValue }
+
+    /// Sets the whole query; a leading "? ", "> " or "kill " becomes the chip.
+    private func setQuery(_ s: String) {
+        if let (prefix, trigger, rest) = QueryPrefix.match(s) {
+            setChip(prefix, trigger: trigger)
+            field.stringValue = rest
+        } else {
+            setChip(nil)
+            field.stringValue = s
+        }
+    }
+
+    /// Typing the space after a prefix turns it into the chip, keeping the caret where it was in the text.
+    private func absorbPrefix() {
+        guard chip == nil, menu == nil, !historyMode, let (prefix, trigger, rest) = QueryPrefix.match(field.stringValue)
+        else { return }
+        let caret = field.currentEditor()?.selectedRange.location ?? 0
+        setChip(prefix, trigger: trigger)
+        field.stringValue = rest
+        let location = min(max(caret - trigger.utf16.count - 1, 0), (rest as NSString).length)
+        field.currentEditor()?.selectedRange = NSRange(location: location, length: 0)
+    }
+
+    /// ⌫ at the start of the text: drop the chip. With nothing typed yet the prefix comes back as text,
+    /// so ⌫ right after the space undoes it.
+    private func removeChip() {
+        guard chip != nil else { return }
+        let rest = field.stringValue
+        let trigger = chipTrigger
+        setChip(nil)
+        field.stringValue = rest.isEmpty ? trigger : rest
+        let location = rest.isEmpty ? (trigger as NSString).length : 0
+        field.currentEditor()?.selectedRange = NSRange(location: location, length: 0)
+    }
+
+    private func setChip(_ prefix: QueryPrefix?, trigger: String = "") {
+        chipTrigger = trigger
+        guard prefix != chip else { return }
+        chip = prefix
+        if let prefix { chipView.configure(prefix) }
+        chipView.isHidden = prefix == nil
+        fieldAfterIcon.isActive = prefix == nil
+        fieldAfterChip.isActive = prefix != nil
+        if prefix != nil, panel.isVisible { chipView.animateIn() }
+    }
+
     /// Focus the search field with the caret at the end (makeFirstResponder alone selects all,
     /// and the next keystroke would replace the whole query).
     private func focusField() {
@@ -491,7 +568,7 @@ final class LauncherController: NSObject {
         field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
     }
 
-    /// ↩: paste over the selection the text came from, or copy. ⌥↩ (`copyOnly`) always copies.
+    /// ↩: paste over the selection the text came from, or copy. ⇧↩ (`copyOnly`) always copies.
     private func useAnswer(copyOnly: Bool) {
         guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
         let raw = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -539,15 +616,14 @@ final class LauncherController: NSObject {
     }
 
     @objc private func rowClicked() {
-        let alt = NSEvent.modifierFlags.contains(.option)
-        activate(row: table.clickedRow, alternate: alt)
+        activate(row: table.clickedRow, alternate: Self.shiftHeld)
     }
 
     /// Debug: lay out the panel for `query` and render it to PNG (used by --selftest).
     func snapshotPNG(query: String) -> Data? {
         anchor = NSPoint(x: 0, y: 800)
         exitAnswer()
-        field.stringValue = query
+        setQuery(query)
         update()
         return snapshotCurrentPNG()
     }
@@ -558,17 +634,17 @@ final class LauncherController: NSObject {
     var debugAnswerText: String { answerView.text }
     var debugAnswerStatus: String { answerView.statusText }
     var debugAnswerDisplayed: String { answerView.displayedText }
-    func debugSetQuery(_ q: String) { field.stringValue = q; controlTextDidChange(Notification(name: .init(""))) }
+    func debugSetQuery(_ q: String) { setQuery(q); controlTextDidChange(Notification(name: .init(""))) }
     func debugMoveSelection(_ delta: Int) { moveSelection(delta) }
     func debugRows(for query: String) -> [String] {
         exitAnswer()
-        field.stringValue = query
+        setQuery(query)
         update()
         return items.map { $0.title + ($0.subtitle.map { " [\($0)]" } ?? "") }
     }
     func debugHistoryRows() -> [String] {
         exitAnswer()
-        field.stringValue = ""
+        setQuery("")
         historyMode = true
         update()
         defer { historyMode = false }
@@ -615,7 +691,7 @@ final class LauncherController: NSObject {
         panel.setFrame(card.insetBy(dx: -CardShell.margin, dy: -CardShell.margin), display: true)
     }
 
-    private enum Mode { case search, kill, history, followUp, menu, running }
+    private enum Mode { case search, kill, history, followUp, menu, running, ask, instruct, files }
 
     private func setMode(_ mode: Mode) {
         let (symbol, tint, placeholder): (String, NSColor, String) = switch mode {
@@ -625,11 +701,24 @@ final class LauncherController: NSObject {
                         AnswerHistory.shared.entries.isEmpty ? "No answers yet — ask with ?" : "Search earlier answers…")
         case .followUp: ("bubble.left", .secondaryLabelColor, "Ask a follow-up…")
         case .menu: ("list.bullet", .secondaryLabelColor, menu.map { $0.prompt.isEmpty ? "Choose…" : $0.prompt } ?? "Choose…")
+        case .ask: ("sparkles", AIProvider.tint.readable, "Ask anything…")
+        case .files: ("folder", NSColor.systemBlue.readable, "Folders and files…")
+        case .instruct: ("wand.and.stars", AIProvider.tint.readable, "What should happen to the text?")
         case .running: ("hourglass", .secondaryLabelColor, "Running \(running?.script.title ?? "script")…")
         }
-        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: Self.fieldFont, .foregroundColor: NSColor.secondaryLabelColor,
-        ])
+        if field.placeholderAttributedString?.string != placeholder {
+            let attr = NSAttributedString(string: placeholder, attributes: [
+                .font: Self.fieldFont, .foregroundColor: NSColor.secondaryLabelColor,
+            ])
+            field.placeholderAttributedString = attr
+            // The field editor keeps its own copy and misses changes made while there's text in it
+            // (⌫ out of a chip leaves "kill"), so it would show the old one once the text is erased.
+            if let editor = field.currentEditor() as? NSTextView,
+               editor.responds(to: Selector(("setPlaceholderAttributedString:"))) {
+                editor.setValue(attr, forKey: "placeholderAttributedString")
+                editor.needsDisplay = true
+            }
+        }
         guard modeIcon.toolTip != symbol else { return }
         modeIcon.toolTip = symbol
         modeIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -685,7 +774,8 @@ final class LauncherController: NSObject {
             self.field.currentEditor()?.keyDown(with: event)
         }
 
-        for v in [modeIcon, field, divider, scroll, answerView] as [NSView] {
+        chipView.isHidden = true
+        for v in [modeIcon, chipView, field, divider, scroll, answerView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
@@ -693,7 +783,8 @@ final class LauncherController: NSObject {
             modeIcon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
             modeIcon.centerYAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight / 2),
             modeIcon.widthAnchor.constraint(equalToConstant: 26),
-            field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12),
+            chipView.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12),
+            chipView.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
             field.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
             field.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
             divider.topAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight),
@@ -706,6 +797,9 @@ final class LauncherController: NSObject {
             answerView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             answerView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
+        fieldAfterIcon = field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12)
+        fieldAfterChip = field.leadingAnchor.constraint(equalTo: chipView.trailingAnchor, constant: 8)
+        fieldAfterIcon.isActive = true
         let answerBottom = answerView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         answerBottom.priority = .dragThatCannotResizeWindow
         answerBottom.isActive = true
@@ -768,7 +862,7 @@ final class LauncherController: NSObject {
         guard flags.contains(.command), let key = event.charactersIgnoringModifiers else { return false }
         if let n = Int(key), (1...9).contains(n) {
             if answering == nil {
-                activate(row: n - 1, alternate: flags.contains(.option))
+                activate(row: n - 1, alternate: flags.contains(.shift))
             } else if let url = answerView.sourceURL(n - 1) {
                 NSWorkspace.shared.open(url)
                 hide()
@@ -789,6 +883,7 @@ final class LauncherController: NSObject {
 extension LauncherController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         if followUp != nil { return } // typing a follow-up keeps the answer on screen
+        absorbPrefix()
         if menu == nil, running != nil { stopWaiting() } // typing while a script starts means a new search
         exitAnswer() // editing the query abandons the current answer
         update()
@@ -800,7 +895,7 @@ extension LauncherController: NSTextFieldDelegate {
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(1)
         case #selector(NSResponder.moveUp(_:)):
-            if field.stringValue.isEmpty, !historyMode, menu == nil {
+            if query.isEmpty, !historyMode, menu == nil {
                 historyMode = true
                 update()
             } else {
@@ -816,13 +911,18 @@ extension LauncherController: NSTextFieldDelegate {
                 let text = field.stringValue.trimmingCharacters(in: .whitespaces)
                 if !text.isEmpty { apply(chooseMenu(text)) }
             } else {
-                activate(row: table.selectedRow, alternate: false)
+                // ⇧↩ arrives as a plain newline; the alternate action (reveal, force quit) checks the key state.
+                activate(row: table.selectedRow, alternate: Self.shiftHeld)
             }
-        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩
-            activate(row: table.selectedRow, alternate: true)
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩: plain ↩, not a newline in the field
+            activate(row: table.selectedRow, alternate: false)
+        case #selector(NSResponder.deleteBackward(_:)):
+            guard chip != nil, field.currentEditor()?.selectedRange == NSRange(location: 0, length: 0) else { return false }
+            removeChip()
+            update()
         case #selector(NSResponder.cancelOperation(_:)):
-            if !field.stringValue.isEmpty {
-                field.stringValue = ""
+            if !query.isEmpty {
+                setQuery("")
                 update()
             } else if historyMode {
                 historyMode = false
@@ -841,9 +941,9 @@ extension LauncherController: NSTextFieldDelegate {
     private func handleAnswerCommand(_ sel: Selector) -> Bool {
         switch sel {
         case #selector(NSResponder.insertNewline(_:)):
+            if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: Self.shiftHeld) }
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩: plain ↩
             if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: false) }
-        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩
-            if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: true) }
         case #selector(NSResponder.cancelOperation(_:)):
             if followUp != nil { leaveFollowUp() } else { exitAnswer() }
         case #selector(NSResponder.moveDown(_:)):

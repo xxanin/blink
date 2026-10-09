@@ -29,7 +29,7 @@ final class SystemProvider: Provider {
             // Drop weak scattered matches ("saf" → "diSplAy oFf") — this list is long and noisy.
             guard let best = scores.max(), best >= 200 else { return nil }
             return ResultItem(title: e.title, subtitle: e.subtitle, icon: .image(e.icon), actionHint: e.hint,
-                              score: best * e.scoreFactor, perform: { _ in
+                              score: best * e.scoreFactor, id: e.title, perform: { _ in
                                   // Run after the panel is gone (matters for lock/sleep/screen saver).
                                   DispatchQueue.main.async(execute: e.run)
                                   return .hide

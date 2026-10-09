@@ -27,12 +27,26 @@ Press **⌥Space** (change it in Settings).
 | `lock`, `sleep`, `restart`, `shut down`, `log out`, `empty trash`, `eject`, `dark mode` | system commands | run |
 | `? jq select where key exists`, `? flush dns cache` | ask the AI model (local llama.cpp or Google AI Studio), answer streams in | copy (just the code if it's one block) |
 | `fix`, `formal`, `casual`, `shorter`, `summarize`, `explain`, `translate`, `translate pl`, `tr de` | rewrite the **clipboard** text with the local model | copy result |
-| `kill ` / `kill chrome` / `kill 1234` | running processes, heaviest first | quit / SIGTERM |
+| `kill ` / `k chrome` / `kill 1234` | running processes, heaviest first | quit / SIGTERM |
+| `f ` / `f downloads` / `f kuroko 05` | folders (4 levels under home) and everything in Downloads, Desktop, Documents, notes, images, videos, Music, Pictures, Movies | open (⇧↩ reveal in Finder) |
 | `movie`, any script name or keyword | your scripts from `~/.config/blink/scripts` | run / show output |
 | `settings`, `quit` | built-in commands | — |
 
-Keys: **↑↓** (or ⌃N/⌃P) select · **↩** run · **⌥↩** force quit / `kill -9` · **⌘1–9** run row N ·
+Keys: **↑↓** (or ⌃N/⌃P) select · **↩** run · **⇧↩** reveal in Finder / force quit / `kill -9` · **⌘1–9** run row N ·
 **Esc** clear, then close · **⌘,** settings.
+
+`?`, `>`, `kill` (`k`) and `f` followed by a space turn into a chip in front of the query; ⌫ at the start removes it.
+Typing just the prefix shows its entry first (Ask AI…, Apply Instruction…, Kill Process, Search Files); ↩ adds the space.
+
+Blink learns from what you pick: choose Telegram after typing `tel` and it ranks first for `t`, `te` and `tel`
+next time (apps, files, scripts, commands, settings panes). Picks fade with a two-week half-life; they're kept in
+`~/Library/Application Support/Blink/picks.json`.
+
+File search (`f`) is Blink's own index, not Spotlight: about 20k entries, rebuilt in the background when it's
+over a minute old, skipping Library, hidden files, `node_modules`, build output, virtualenvs and app data (CapCut,
+Wine bottles). Folders go 4 levels under home, the file folders all the way down. Every word you
+type has to appear in the name (case and separators ignored, so `rezero` finds `Re.Zero`); folders, shallow
+paths, recent files and the ones you open often rank first. `f` alone lists the usual places and newest downloads.
 
 Processes owned by root or another user prompt for your admin password.
 Restart / Shut Down / Log Out show the standard macOS confirmation; Empty Trash asks first.
@@ -94,7 +108,7 @@ llama-server --models-preset ~/.config/llama.cpp/models.ini --models-max 1 --por
   (they pick outdated articles) and say the question needs current information instead.
   ⌘↩ on any `?` answer searches the web for the question; ⌘1/⌘2 open the sources.
 - Transforms work on the selected text if Blink has Accessibility access (Settings → Selection): ↩ replaces
-  the selection in place, ⌥↩ copies. Otherwise they use the clipboard (max 12,000 characters), as before.
+  the selection in place, ⇧↩ copies. Otherwise they use the clipboard (max 12,000 characters), as before.
 - A copied image (screenshot) works with `explain`, `translate` and `summarize`.
 - `> instruction` applies any instruction to the selected or copied text or image (`> make it a numbered list`).
 - `fix` shows what changed: removed words struck through, added words highlighted.

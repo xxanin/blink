@@ -54,6 +54,7 @@ final class AppProvider: Provider {
                 icon: .file(app.path),
                 actionHint: "Open",
                 score: score + 15 * log2(1 + uses),
+                id: app.path,
                 perform: { [weak self] _ in
                     self?.launch(app)
                     return .hide
