@@ -630,6 +630,14 @@ final class LauncherController: NSObject {
         return snapshotCurrentPNG()
     }
 
+    /// Debug: an answer as reopened from the history — used by --selftest.
+    func snapshotAnswerPNG(_ answer: String) -> Data? {
+        anchor = NSPoint(x: 0, y: 1400)
+        showStoredAnswer(AnswerHistory.Entry(question: "How do I list files?", answer: answer, model: "selftest",
+                                             seconds: 1, sources: [], date: Date()))
+        return snapshotCurrentPNG()
+    }
+
     /// Debug: run the first result (e.g. an AI request) — used by --selftest.
     func debugActivateFirst() { activate(row: 0, alternate: false) }
     var debugAnswerFinished: Bool { answering == nil || answerDone || answerTask == nil || answerView.isFailed }

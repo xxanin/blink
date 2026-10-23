@@ -248,22 +248,23 @@ final class AnswerView: NSView {
         return out
     }
 
-    /// A full-width tinted box (one NSTextBlock shared by every line, so they render as one block).
+    private static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+
+    /// A full-width rounded box (one text block shared by every line, so they render as one block).
     /// `terminated` ends it with a newline in the code's own font — a body-font newline would make
     /// the last line taller and leave extra space at the bottom of the box.
     private static func codeBlock(_ code: String, terminated: Bool) -> NSAttributedString {
-        let block = NSTextBlock()
-        block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06)
+        let block = RoundedTextBlock()
         block.setContentWidth(100, type: .percentageValueType)
-        block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .maxX)
-        block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .minY)
-        block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY) // + the last line's lineSpacing
+        block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .maxX)
+        block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minY)
+        block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxY) // + the last line's lineSpacing
         let p = NSMutableParagraphStyle()
         p.textBlocks = [block]
-        p.lineSpacing = 2
+        p.lineSpacing = 3
         return NSAttributedString(string: terminated ? code + "\n" : code, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular),
+            .font: codeFont,
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: p,
         ])
@@ -275,7 +276,7 @@ final class AnswerView: NSView {
         let first = (s.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
         guard let style = (s.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
             .mutableCopy() as? NSMutableParagraphStyle else { return }
-        style.paragraphSpacingBefore = 8
+        style.paragraphSpacingBefore = 10
         s.addAttribute(.paragraphStyle, value: style, range: first)
     }
 
@@ -291,7 +292,14 @@ final class AnswerView: NSView {
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
                 attrs[.font] = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.08)
+                // Room for the rounded background (drawn wider by RoundedBackgrounds): spacing after
+                // the character before and the code's last character, so copied text stays as is.
+                if out.length > 0 { out.addAttribute(.kern, value: Self.pillPadding, range: NSRange(location: out.length - 1, length: 1)) }
+                let code = NSMutableAttributedString(string: String(parsed[run.range].characters), attributes: attrs)
+                if code.length > 0 { code.addAttribute(.kern, value: Self.pillPadding, range: NSRange(location: code.length - 1, length: 1)) }
+                out.append(code)
+                continue
             } else if intent.contains(.stronglyEmphasized) {
                 attrs[.font] = NSFont.systemFont(ofSize: 16, weight: .semibold)
             } else if intent.contains(.emphasized) {
@@ -303,9 +311,13 @@ final class AnswerView: NSView {
         return out
     }
 
+    /// Horizontal room on each side of an inline code background.
+    fileprivate static let pillPadding: CGFloat = 3
+
     // MARK: - Layout
 
     private func build() {
+        textView.textContainer?.replaceLayoutManager(RoundedBackgrounds())
         icon.imageScaling = .scaleProportionallyUpOrDown
         title.font = .systemFont(ofSize: 16, weight: .medium)
         title.lineBreakMode = .byTruncatingTail
@@ -375,6 +387,34 @@ final class AnswerView: NSView {
             hint.centerYAnchor.constraint(equalTo: spinner.centerYAnchor),
             hint.leadingAnchor.constraint(greaterThanOrEqualTo: status.trailingAnchor, constant: 12),
         ])
+    }
+}
+
+/// Code block background as macOS draws them: rounded, with a soft fill and a hairline edge.
+private final class RoundedTextBlock: NSTextBlock {
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?, characterRange charRange: NSRange,
+                                 layoutManager: NSLayoutManager) {
+        let box = NSBezierPath(roundedRect: frameRect.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
+        NSColor.labelColor.withAlphaComponent(0.055).setFill()
+        box.fill()
+        NSColor.labelColor.withAlphaComponent(0.1).setStroke()
+        box.lineWidth = 0.5
+        box.stroke()
+    }
+}
+
+/// Draws text backgrounds (inline code, diff highlights) as rounded pills a little wider than the text.
+private final class RoundedBackgrounds: NSLayoutManager {
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+                                          forCharacterRange charRange: NSRange, color: NSColor) {
+        let pad = AnswerView.pillPadding
+        for i in 0..<rectCount {
+            var r = rectArray[i]
+            r.origin.x -= pad
+            r.size.width += pad
+            r = r.insetBy(dx: 0, dy: 1.5)
+            NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+        }
     }
 }
 

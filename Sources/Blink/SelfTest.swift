@@ -61,6 +61,10 @@ enum SelfTest {
                 try? launcher.snapshotPNG(query: q)?.write(to: url)
                 print("snapshot → \(url.path)")
             }
+            let answer = "Use `ls` with flags:\n\n```sh\nls -la ~/Downloads\nfind . -name '*.pdf' | head\n```\n\nThe `-a` flag shows hidden files."
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("answer.png")
+            try? launcher.snapshotAnswerPNG(answer)?.write(to: url)
+            print("snapshot → \(url.path)")
         }
         if CommandLine.arguments.contains("--ai") { aiTest() }
         print("rates: \(rates.rates.count) currencies, updated \(rates.updated.map { "\($0)" } ?? "never")")
