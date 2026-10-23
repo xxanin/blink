@@ -20,8 +20,6 @@ final class ResultCell: NSTableCellView {
         subtitle.lineBreakMode = .byTruncatingTail
         subtitle.font = .systemFont(ofSize: 14)
         subtitle.textColor = .secondaryLabelColor
-        accessory.font = .systemFont(ofSize: 14)
-        accessory.textColor = .tertiaryLabelColor
         accessory.alignment = .right
         accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
         accessory.setContentHuggingPriority(.required, for: .horizontal)
@@ -62,8 +60,11 @@ final class ResultCell: NSTableCellView {
         subtitle.isHidden = item.subtitle == nil
     }
 
-    func setAccessory(_ text: String) {
-        accessory.stringValue = text
+    /// The selected row's actions in keycaps; the other rows' ⌘N as plain text, like menu shortcuts.
+    func setAccessory(_ text: String, selected: Bool) {
+        accessory.attributedStringValue = selected ? KeyHints.attributed(text, size: 13) : NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor,
+        ])
     }
 }
 

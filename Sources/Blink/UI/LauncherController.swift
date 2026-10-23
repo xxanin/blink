@@ -368,8 +368,9 @@ final class LauncherController: NSObject {
         answerView.append(entry.answer)
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
+        let age = Date().timeIntervalSince(entry.date) < 60 ? "just now" : formatter.localizedString(for: entry.date, relativeTo: Date())
         answerView.finish(model: entry.model, stats: AIStats(seconds: entry.seconds, tokens: 0), request: request,
-                          sources: entry.sources, note: "from history, " + formatter.localizedString(for: entry.date, relativeTo: Date()))
+                          sources: entry.sources, note: "from history, " + age)
         setAnswerVisible(true)
     }
 
@@ -481,7 +482,7 @@ final class LauncherController: NSObject {
         followUp = (request, answerView.text, query)
         setQuery("")
         setMode(.followUp)
-        answerView.setHint("↩ Send · esc Cancel")
+        answerView.setHint("↩ Send · ⎋ Cancel")
         focusField()
     }
 
@@ -607,13 +608,16 @@ final class LauncherController: NSObject {
     }
 
     private func accessoryText(for row: Int) -> String {
-        if row == table.selectedRow { return items[row].actionHint }
+        if row == table.selectedRow {
+            let hint = items[row].actionHint
+            return hint.isEmpty ? "" : "↩ " + hint
+        }
         return row < 9 ? "⌘\(row + 1)" : ""
     }
 
     private func refreshAccessories() {
         table.enumerateAvailableRowViews { rowView, row in
-            (rowView.view(atColumn: 0) as? ResultCell)?.setAccessory(self.accessoryText(for: row))
+            (rowView.view(atColumn: 0) as? ResultCell)?.setAccessory(self.accessoryText(for: row), selected: row == self.table.selectedRow)
         }
     }
 
@@ -983,7 +987,7 @@ extension LauncherController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: ResultCell.id, owner: nil) as? ResultCell ?? ResultCell(frame: .zero)
         cell.configure(items[row])
-        cell.setAccessory(accessoryText(for: row))
+        cell.setAccessory(accessoryText(for: row), selected: row == table.selectedRow)
         return cell
     }
 

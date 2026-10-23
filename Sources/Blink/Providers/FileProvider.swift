@@ -96,7 +96,7 @@ final class FileProvider: Provider {
             title: e.name,
             subtitle: subtitle ?? Self.abbreviate(parent),
             icon: .file(e.path),
-            actionHint: "Open · ⇧ Reveal",
+            actionHint: "Open · ⇧↩ Reveal",
             score: score,
             id: e.path,
             perform: { reveal in

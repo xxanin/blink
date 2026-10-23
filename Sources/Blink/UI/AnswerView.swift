@@ -54,7 +54,7 @@ final class AnswerView: NSView {
         spinner.startAnimation(nil)
         status.stringValue = "Waiting for \(model)…"
         status.textColor = .tertiaryLabelColor
-        hint.stringValue = "esc Back"
+        setHint("⎋ Back")
     }
 
     func append(_ chunk: String) {
@@ -77,7 +77,7 @@ final class AnswerView: NSView {
     }
 
     func setHint(_ text: String) {
-        hint.stringValue = text
+        hint.attributedStringValue = KeyHints.attributed(text)
     }
 
     /// - Parameters:
@@ -90,18 +90,18 @@ final class AnswerView: NSView {
         spinner.stopAnimation(nil)
         spinner.isHidden = true
         status.stringValue = [model, String(format: "%.1f s", stats.seconds), note].compactMap { $0 }.joined(separator: " · ")
-        hint.stringValue = Self.hints(for: request, text: text)
+        setHint(Self.hints(for: request, text: text))
     }
 
-    /// The footer's keyboard hints, e.g. "↩ Replace · ⇧↩ Copy · ⇥ Follow up · esc Back".
+    /// The footer's keyboard hints, e.g. "↩ Replace · ⇧↩ Copy · ⇥ Follow up · ⎋ Back".
     static func hints(for request: AIRequest, text: String) -> String {
         let copy = !request.rawCopy && AnswerText.hasSingleCodeBlock(text) ? "Copy Code" : "Copy"
-        let parts: [String?] = text.isEmpty ? ["esc Back"] : [
+        let parts: [String?] = text.isEmpty ? ["⎋ Back"] : [
             request.replaces != nil ? "↩ Replace" : "↩ \(copy)",
             request.replaces != nil ? "⇧↩ \(copy)" : nil,
             request.allowsFollowUp ? "⇥ Follow up" : nil,
             request.question != nil ? "⌘↩ \(Settings.searchEngine.name)" : nil,
-            "esc Back",
+            "⎋ Back",
         ]
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
@@ -117,11 +117,11 @@ final class AnswerView: NSView {
         spinner.isHidden = true
         status.stringValue = "Failed"
         status.textColor = .systemRed
-        hint.stringValue = "esc Back"
+        setHint("⎋ Back")
         let attr = NSMutableAttributedString(string: text.isEmpty ? "" : text + "\n\n",
                                              attributes: Self.bodyAttributes)
         attr.append(NSAttributedString(string: message, attributes: [
-            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.systemRed,
+            .font: Self.bodyFont, .foregroundColor: NSColor.systemRed,
         ]))
         textView.textStorage?.setAttributedString(attr)
     }
@@ -166,7 +166,7 @@ final class AnswerView: NSView {
 
     // MARK: - Rendering
 
-    private static let bodyFont = NSFont.systemFont(ofSize: 16)
+    private static let bodyFont = NSFont.systemFont(ofSize: 15)
     private static let bodyAttributes: [NSAttributedString.Key: Any] = {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
@@ -291,7 +291,7 @@ final class AnswerView: NSView {
             var attrs = bodyAttributes
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
-                attrs[.font] = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+                attrs[.font] = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
                 attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.08)
                 // Room for the rounded background (drawn wider by RoundedBackgrounds): spacing after
                 // the character before and the code's last character, so copied text stays as is.
@@ -301,7 +301,7 @@ final class AnswerView: NSView {
                 out.append(code)
                 continue
             } else if intent.contains(.stronglyEmphasized) {
-                attrs[.font] = NSFont.systemFont(ofSize: 16, weight: .semibold)
+                attrs[.font] = NSFont.systemFont(ofSize: 15, weight: .semibold)
             } else if intent.contains(.emphasized) {
                 attrs[.font] = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
             }
