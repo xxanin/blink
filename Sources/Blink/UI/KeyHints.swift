@@ -27,10 +27,10 @@ enum KeyHints {
 
     private static func keycap(_ keys: String, size: CGFloat) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: size - 1.5, weight: .medium)
-        let text = NSAttributedString(string: keys, attributes: [.font: font])
-        // Center the glyphs' ink, not their line box: symbols like ↩ sit high or low in the line.
-        let ink = text.boundingRect(with: .zero, options: [.usesLineFragmentOrigin, .usesDeviceMetrics])
         let height = ceil(size + 4)
+        // Center the glyphs' ink, not their line box: ↩ sits high in the line and ⎋ low.
+        let measure = CTLineCreateWithAttributedString(NSAttributedString(string: keys, attributes: [.font: font]))
+        let ink = CTLineGetBoundsWithOptions(measure, .useGlyphPathBounds)
         let capSize = NSSize(width: max(ceil(ink.width) + 10, height), height: height)
         // Drawn at display time, so the colors follow the appearance.
         let image = NSImage(size: capSize, flipped: false) { rect in
@@ -40,15 +40,18 @@ enum KeyHints {
             NSColor.labelColor.withAlphaComponent(0.12).setStroke()
             cap.lineWidth = 0.5
             cap.stroke()
-            NSAttributedString(string: keys, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
-                .draw(with: NSRect(x: (rect.width - ink.width) / 2 - ink.minX, y: (rect.height - ink.height) / 2 - ink.minY,
-                                   width: ink.width + 4, height: 0), options: [])
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return true }
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: keys, attributes: [
+                .font: font, .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+            ctx.textPosition = CGPoint(x: (rect.width - ink.width) / 2 - ink.minX, y: (rect.height - ink.height) / 2 - ink.minY)
+            CTLineDraw(line, ctx)
             return true
         }
         let attachment = NSTextAttachment()
         attachment.image = image
-        // Center the cap on the label's lowercase letters ("Open"), which is where the eye reads the line.
-        attachment.bounds = NSRect(x: 0, y: (NSFont.systemFont(ofSize: size).xHeight - height) / 2,
+        // Center the cap on the label's capitals: every action starts with one ("Open", "Copy").
+        attachment.bounds = NSRect(x: 0, y: (NSFont.systemFont(ofSize: size).capHeight - height) / 2,
                                    width: capSize.width, height: capSize.height)
         return NSAttributedString(attachment: attachment)
     }
