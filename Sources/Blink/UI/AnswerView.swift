@@ -100,7 +100,7 @@ final class AnswerView: NSView {
             request.replaces != nil ? "↩ Replace" : "↩ \(copy)",
             request.replaces != nil ? "⇧↩ \(copy)" : nil,
             request.allowsFollowUp ? "⇥ Follow up" : nil,
-            request.question != nil ? "⌘↩ \(Settings.searchEngine.name)" : nil,
+            request.question != nil ? "⇧↩ \(Settings.searchEngine.name)" : nil,
             "⎋ Back",
         ]
         return parts.compactMap { $0 }.joined(separator: " · ")

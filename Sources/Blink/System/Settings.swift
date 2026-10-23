@@ -66,7 +66,7 @@ enum Settings {
         set { d.set(newValue, forKey: "googleModel") }
     }
 
-    /// Web search for ⌘↩ on answers and the "Search …" row: a URL template with `%s` for the query.
+    /// Web search for ⇧↩ on answers and the "Search …" row: a URL template with `%s` for the query.
     static var searchEngine: SearchEngine {
         get { SearchEngine.forTemplate(d.string(forKey: "searchEngine") ?? SearchEngine.presets[0].template) }
         set { d.set(newValue.template, forKey: "searchEngine") }

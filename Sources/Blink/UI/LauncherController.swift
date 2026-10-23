@@ -356,7 +356,7 @@ final class LauncherController: NSObject {
         }.sorted { query.isEmpty ? false : $0.score > $1.score }
     }
 
-    /// Reopens an earlier answer as if it had just finished — copy, follow up and ⌘↩ all work.
+    /// Reopens an earlier answer as if it had just finished — copy, follow up and ⇧↩ all work.
     private func showStoredAnswer(_ entry: AnswerHistory.Entry) {
         answerTask?.cancel()
         let request = AIRequest(title: entry.question, icon: AIProvider.askIcon,
@@ -433,7 +433,7 @@ final class LauncherController: NSObject {
 
     /// The model asked for current information: find the Wikipedia articles it named and let Gemini read them.
     /// Other models (local, Gemma) pick outdated articles and are slow with long pages, so they just get
-    /// the ⌘↩ hint — an outdated answer with a source attached is worse than none.
+    /// the ⇧↩ hint — an outdated answer with a source attached is worse than none.
     private func lookUp(_ question: String, titles: [String], request: AIRequest, start: Date) {
         let backend = AI.backend
         let done: (String) -> Void = { [weak self] message in
@@ -444,13 +444,13 @@ final class LauncherController: NSObject {
         }
         let engine = Settings.searchEngine.name
         guard let gemini = backend as? Gemini, gemini.canReadURLs else {
-            return done("This needs current information. Press ⌘↩ to search \(engine).")
+            return done("This needs current information. Press ⇧↩ to search \(engine).")
         }
         answerView.setStatus(titles.isEmpty ? "Searching Wikipedia…" : "Reading Wikipedia: \(titles.joined(separator: ", "))…")
         answerTask = Task { @MainActor [weak self] in
             let found = await Wikipedia.resolve(titles, fallback: question)
             guard let self, !Task.isCancelled, self.answering != nil else { return }
-            guard !found.isEmpty else { return done("I couldn't find this on Wikipedia. Press ⌘↩ to search \(engine).") }
+            guard !found.isEmpty else { return done("I couldn't find this on Wikipedia. Press ⇧↩ to search \(engine).") }
             let urls = found.map { Wikipedia.url(for: $0).absoluteString }.joined(separator: "\n")
             // request.prompt, not just the question: a follow-up carries the earlier exchange.
             self.answerTask = gemini.chat(
@@ -467,7 +467,7 @@ final class LauncherController: NSObject {
         }
     }
 
-    /// ⌘↩ on a "?" answer: search the web for the question.
+    /// ⇧↩ on a "?" answer: search the web for the question.
     private func searchWeb() -> Bool {
         guard let question = answering?.question else { return false }
         WebSearch.open(question)
@@ -884,7 +884,6 @@ final class LauncherController: NSObject {
             return true
         }
         switch key {
-        case "\r": return answering != nil && searchWeb()
         case ",": hide(); onOpenSettings(); return true
         case "w", "q": hide(); return true
         default: return false
@@ -955,7 +954,7 @@ extension LauncherController: NSTextFieldDelegate {
     private func handleAnswerCommand(_ sel: Selector) -> Bool {
         switch sel {
         case #selector(NSResponder.insertNewline(_:)):
-            if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: Self.shiftHeld) }
+            if followUp != nil { sendFollowUp() } else if Self.shiftHeld && searchWeb() {} else { useAnswer(copyOnly: Self.shiftHeld) }
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩: plain ↩
             if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: false) }
         case #selector(NSResponder.cancelOperation(_:)):

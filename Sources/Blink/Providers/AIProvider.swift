@@ -269,7 +269,7 @@ struct AIRequest {
     let maxTokens: Int
     /// Transforms copy the result verbatim; answers copy just the code when there's a single block.
     let rawCopy: Bool
-    /// Set for "?" questions: the model may ask for a Wikipedia lookup, ⌘↩ searches the web for it,
+    /// Set for "?" questions: the model may ask for a Wikipedia lookup, ⇧↩ searches the web for it,
     /// and the answer goes into the history.
     let question: String?
     /// Editable selection the result can be pasted over (↩ Replace).

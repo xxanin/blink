@@ -28,9 +28,10 @@ enum KeyHints {
     private static func keycap(_ keys: String, size: CGFloat) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: size - 1.5, weight: .medium)
         let text = NSAttributedString(string: keys, attributes: [.font: font])
-        let textSize = text.size()
+        // Center the glyphs' ink, not their line box: symbols like ↩ sit high or low in the line.
+        let ink = text.boundingRect(with: .zero, options: [.usesLineFragmentOrigin, .usesDeviceMetrics])
         let height = ceil(size + 4)
-        let capSize = NSSize(width: max(ceil(textSize.width) + 9, height), height: height)
+        let capSize = NSSize(width: max(ceil(ink.width) + 10, height), height: height)
         // Drawn at display time, so the colors follow the appearance.
         let image = NSImage(size: capSize, flipped: false) { rect in
             let cap = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5)
@@ -40,13 +41,14 @@ enum KeyHints {
             cap.lineWidth = 0.5
             cap.stroke()
             NSAttributedString(string: keys, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
-                .draw(at: NSPoint(x: (rect.width - textSize.width) / 2, y: (rect.height - textSize.height) / 2))
+                .draw(with: NSRect(x: (rect.width - ink.width) / 2 - ink.minX, y: (rect.height - ink.height) / 2 - ink.minY,
+                                   width: ink.width + 4, height: 0), options: [])
             return true
         }
         let attachment = NSTextAttachment()
         attachment.image = image
-        // Center the cap on the label's x-height.
-        attachment.bounds = NSRect(x: 0, y: (NSFont.systemFont(ofSize: size).capHeight - height) / 2,
+        // Center the cap on the label's lowercase letters ("Open"), which is where the eye reads the line.
+        attachment.bounds = NSRect(x: 0, y: (NSFont.systemFont(ofSize: size).xHeight - height) / 2,
                                    width: capSize.width, height: capSize.height)
         return NSAttributedString(attachment: attachment)
     }
