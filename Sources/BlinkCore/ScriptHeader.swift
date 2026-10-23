@@ -3,12 +3,12 @@ import Foundation
 /// What a script in ~/.config/blink/scripts says about itself in its leading comments:
 ///
 ///     #!/usr/bin/env bash
-///     # blink: Watch movie
-///     # keywords: anime show episode
-///     # icon: play.rectangle.fill purple
+///     # blink: Open project
+///     # keywords: code repo editor
+///     # icon: folder.fill blue
 ///     # mode: output
 ///
-/// Every line is optional; the title falls back to the file name ("select-movie.sh" → "Select movie").
+/// Every line is optional; the title falls back to the file name ("open-project.sh" → "Open project").
 public struct ScriptHeader: Equatable {
     public enum Mode: String {
         case silent // run in the background

@@ -8,7 +8,7 @@ final class FileProvider: Provider {
     private struct Entry {
         let path: String
         let name: String
-        /// Lowercased letters and digits of the name ("Re.Zero - 2" → "rezero2"), for the substring check.
+        /// Lowercased letters and digits of the name ("Q3 Report - v2" → "q3reportv2"), for the substring check.
         let key: [UInt8]
         let isFolder: Bool
         let depth: Int
@@ -20,9 +20,9 @@ final class FileProvider: Provider {
     private static let fileRoots = ["Downloads", "Desktop", "Documents", "notes", "images", "videos",
                                     "Music", "Pictures", "Movies"].map { home + "/" + $0 }
     private static let folderDepth = 4
-    /// Inside the file folders depth doesn't matter (resume/fullstack/x.pdf); this only stops runaway trees.
+    /// Inside the file folders depth doesn't matter (taxes/2025/x.pdf); this only stops runaway trees.
     private static let fileDepth = 16
-    /// Build output, dependencies, caches and app data (CapCut projects, Wine prefixes): never what you're
+    /// Build output, dependencies, caches and app data (video editor projects, Wine prefixes): never what you're
     /// looking for, and together far bigger than everything else.
     private static let skipped: Set<String> = ["Library", "node_modules", "build", "target", "dist", "venv",
                                                "__pycache__", "site-packages", "Pods", "DerivedData",

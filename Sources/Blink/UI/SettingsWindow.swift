@@ -11,6 +11,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private let backendPopup = NSPopUpButton()
     private let modelPopup = NSPopUpButton()
     private let keyField = NSSecureTextField()
+    private let inputPopup = NSPopUpButton()
     private let searchPopup = NSPopUpButton()
     private let searchField = NSTextField()
     private let selectionCheckbox = NSButton(checkboxWithTitle: "Transforms use the selected text", target: nil, action: nil)
@@ -33,6 +34,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     func present(message: String? = nil) {
         recorder.combo = Settings.hotkey
         reloadCurrencies()
+        reloadInputSources()
         backendPopup.selectItem(at: Settings.aiBackend == .google ? 1 : 0)
         keyField.stringValue = Settings.googleAPIKey
         reloadModels()
@@ -66,6 +68,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
 
         currencyPopup.target = self
         currencyPopup.action = #selector(currencyChanged)
+        inputPopup.target = self
+        inputPopup.action = #selector(inputSourceChanged)
         backendPopup.addItems(withTitles: ["Local (llama.cpp)", "Google AI Studio"])
         backendPopup.target = self
         backendPopup.action = #selector(backendChanged)
@@ -105,6 +109,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
 
         let grid = NSGridView(views: [
             [label("Shortcut:"), recorder],
+            [label("Keyboard:"), inputPopup],
             [label("Convert to:"), currencyPopup],
             [label("AI:"), backendPopup],
             [label("AI model:"), modelPopup],
@@ -156,6 +161,23 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         currencyPopup.removeAllItems()
         currencyPopup.addItems(withTitles: codes.sorted())
         currencyPopup.selectItem(withTitle: Settings.defaultCurrency)
+    }
+
+    /// "Don't change" plus the enabled layouts; the item's representedObject is the source ID.
+    private func reloadInputSources() {
+        inputPopup.removeAllItems()
+        inputPopup.addItem(withTitle: "Don't change")
+        inputPopup.lastItem?.representedObject = ""
+        for src in InputSource.available {
+            inputPopup.addItem(withTitle: src.name)
+            inputPopup.lastItem?.representedObject = src.id
+        }
+        let i = inputPopup.itemArray.firstIndex { $0.representedObject as? String == Settings.inputSource }
+        inputPopup.selectItem(at: i ?? 0)
+    }
+
+    @objc private func inputSourceChanged() {
+        Settings.inputSource = inputPopup.selectedItem?.representedObject as? String ?? ""
     }
 
     /// Models llama-server offers (the current choice stays listed even if it is off), or the Google models.

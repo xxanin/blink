@@ -15,7 +15,7 @@ final class SystemProvider: Provider {
 
     private lazy var entries: [Entry] = Self.panes.map { p in
         Entry(title: p.title, subtitle: p.anchor == nil ? "System Settings" : "Privacy & Security",
-              keywords: p.keywords, icon: Icons.tile(p.symbol, p.color), hint: "Open", scoreFactor: 0.85,
+              keywords: p.keywords, icon: Self.icon(for: p), hint: "Open", scoreFactor: 0.85,
               run: { Self.openPane(p.id, anchor: p.anchor) })
     } + Self.commands.map { c in
         Entry(title: c.title, subtitle: "System", keywords: c.keywords,
@@ -54,6 +54,27 @@ final class SystemProvider: Provider {
     }
 
     private static let privacy = "com.apple.settings.PrivacySecurity.extension"
+
+    /// The pane's own icon from System Settings; privacy sub-panes and unknown panes get a symbol tile.
+    private static func icon(for p: Pane) -> NSImage {
+        guard p.anchor == nil, let path = paneBundles[p.id] else { return Icons.tile(p.symbol, p.color) }
+        return Icons.file(path)
+    }
+
+    /// Settings pane bundle id → its .appex (file names don't follow from the ids).
+    private static let paneBundles: [String: String] = {
+        let dir = "/System/Library/ExtensionKit/Extensions"
+        var map: [String: String] = [:]
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".appex") {
+            let path = "\(dir)/\(name)"
+            guard let info = NSDictionary(contentsOfFile: path + "/Contents/Info.plist"),
+                  let id = info["CFBundleIdentifier"] as? String,
+                  info["CFBundleIcons"] != nil || info["CFBundleIconName"] != nil || info["CFBundleIconFile"] != nil
+            else { continue }
+            map[id] = path
+        }
+        return map
+    }()
 
     private static let panes: [Pane] = [
         Pane(title: "Wi-Fi", id: "com.apple.wifi-settings-extension", symbol: "wifi", color: .systemBlue,
@@ -252,5 +273,10 @@ final class SystemProvider: Provider {
         (panes.map(\.symbol) + commands.map(\.symbol)).filter {
             NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil
         }
+    }
+
+    /// Debug: panes falling back to a symbol tile because no Settings extension was found.
+    static func panesWithoutIcon() -> [String] {
+        panes.filter { $0.anchor == nil && paneBundles[$0.id] == nil }.map(\.title)
     }
 }

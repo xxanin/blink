@@ -6,7 +6,7 @@ final class AnswerView: NSView {
     static let headerHeight: CGFloat = 52
     static let footerHeight: CGFloat = 34
     /// Space between the text and the footer line.
-    static let textGap: CGFloat = 4
+    static let textGap: CGFloat = 14
 
     /// Keystrokes typed while the text has focus go back to the search field.
     var forwardKey: (NSEvent) -> Void = { _ in }

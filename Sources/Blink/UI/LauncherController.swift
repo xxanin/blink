@@ -106,11 +106,13 @@ final class LauncherController: NSObject {
         shell.animateIn()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        InputSource.switchForPanel()
     }
 
     func hide(then completion: (() -> Void)? = nil) {
         guard panel.isVisible, !isHiding else { return }
         isHiding = true
+        InputSource.restore()
         panel.ignoresMouseEvents = true
         shell.animateOut { [weak self] in
             self?.finishHide()

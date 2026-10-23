@@ -264,18 +264,18 @@ import Testing
     @Test func fullHeader() {
         let text = """
         #!/usr/bin/env bash
-        # blink: Watch movie
-        # keywords: anime, show episode
-        # icon: play.rectangle.fill Purple
+        # blink: Open project
+        # keywords: code, repo editor
+        # icon: folder.fill Blue
         # mode: output
 
         echo hi
         """
-        let h = ScriptHeader.parse(text, fileName: "select-movie")
-        #expect(h.title == "Watch movie")
-        #expect(h.keywords == ["anime", "show", "episode"])
-        #expect(h.symbol == "play.rectangle.fill")
-        #expect(h.color == "purple")
+        let h = ScriptHeader.parse(text, fileName: "open-project")
+        #expect(h.title == "Open project")
+        #expect(h.keywords == ["code", "repo", "editor"])
+        #expect(h.symbol == "folder.fill")
+        #expect(h.color == "blue")
         #expect(h.mode == .output)
     }
 

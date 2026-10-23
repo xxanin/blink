@@ -23,6 +23,10 @@ enum SelfTest {
             ("commands", CommandProvider()),
         ]
         print("missing symbols: \(SystemProvider.missingSymbols())")
+        let iconStart = Date()
+        let noIcon = SystemProvider.panesWithoutIcon()
+        print(String(format: "panes without system icon (%.0fms): ", Date().timeIntervalSince(iconStart) * 1000)
+              + noIcon.joined(separator: ", "))
         for q in ["saf", "term", "2+2*3", "100 usd to eur", "50€", "5 km to mi", "100 f", "2 gb mb", "10 pounds",
                   "time in tokyo", "15:00 nyc to warsaw", "9pm in la", "wifi", "dark mode", "lock", "full disk",
                   "restart", "kil", "set"] {
@@ -43,7 +47,7 @@ enum SelfTest {
         let files = FileProvider()
         while files.indexedCount == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         print(String(format: "files: %d indexed in %.0fms", files.indexedCount ?? 0, Date().timeIntervalSince(fileStart) * 1000))
-        for q in ["", "downloads", "rezero", "kuroko 05", "blink", "pdf", "resume"] {
+        for q in ["", "downloads", "q3report", "invoice 2025", "blink", "pdf", "screenshot"] {
             let t = Date()
             let rows = files.results(for: q).sorted { $0.score > $1.score }
             print(String(format: "f %@  %.1fms  %d matches  ", q, Date().timeIntervalSince(t) * 1000, rows.count)
@@ -52,7 +56,7 @@ enum SelfTest {
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             let dir = CommandLine.arguments[i + 1]
             let launcher = LauncherController()
-            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ch"), ("ask", "? flush dns cache"), ("instruct", "> "), ("files", "f ")] {
+            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("settings", "net"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ch"), ("ask", "? flush dns cache"), ("instruct", "> "), ("files", "f ")] {
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
                 try? launcher.snapshotPNG(query: q)?.write(to: url)
                 print("snapshot → \(url.path)")

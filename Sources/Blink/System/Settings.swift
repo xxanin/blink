@@ -78,6 +78,12 @@ enum Settings {
         set { d.set(newValue, forKey: "useSelection") }
     }
 
+    /// Keyboard input source ID selected while the panel is open; empty leaves the layout alone.
+    static var inputSource: String {
+        get { d.string(forKey: "inputSource") ?? "" }
+        set { d.set(newValue, forKey: "inputSource") }
+    }
+
     /// Kept in the Keychain, not defaults; cached so requests don't hit the Keychain every time.
     private static var cachedGoogleKey: String?
     static var googleAPIKey: String {
