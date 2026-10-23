@@ -1,21 +1,16 @@
 import AppKit
 
-/// Liquid Glass background that looks the same at every card height.
-///
-/// System glass gets clearer the smaller it is, so the bare search bar looked far more
-/// see-through than the panel with results (Spotlight doesn't have this problem). The glass here
-/// is always at least `minimumGlassHeight` tall and clipped to the card, so it always renders at
-/// the frosting the full results panel gets.
+/// Liquid Glass background tuned to look like Spotlight's (see GlassTuning).
 @available(macOS 26.0, *)
 final class GlassCard: NSView {
-    static let minimumGlassHeight: CGFloat = 460
-
     init(content: NSView, cornerRadius: CGFloat) {
+        _ = GlassTuning.install
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
+        layer?.setValue(true, forKey: GlassTuning.markerKey)
 
         let glass = NSGlassEffectView()
         glass.cornerRadius = cornerRadius
@@ -24,81 +19,70 @@ final class GlassCard: NSView {
         glass.contentView = holder
         content.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(content)
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glass)
-        let rim = RimLight(radius: cornerRadius)
-        rim.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(rim)
+        // Spotlight's glass is a touch lighter than the default on every background. A plain layer rather
+        // than the glass tint: the tint's color changes with the key state.
+        let veil = NSView()
+        veil.wantsLayer = true
+        veil.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
+        let edge = Hairline(radius: cornerRadius)
+        for v in [glass, veil, edge] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
 
-        let fit = glass.heightAnchor.constraint(equalTo: heightAnchor)
-        fit.priority = .defaultLow
-        NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: topAnchor),
-            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glass.heightAnchor.constraint(greaterThanOrEqualTo: heightAnchor),
-            glass.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumGlassHeight),
-            fit,
-            content.topAnchor.constraint(equalTo: topAnchor),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor),
-            rim.topAnchor.constraint(equalTo: topAnchor),
-            rim.bottomAnchor.constraint(equalTo: bottomAnchor),
-            rim.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rim.trailingAnchor.constraint(equalTo: trailingAnchor),
-        ])
+        NSLayoutConstraint.activate([glass, veil, edge, content].flatMap { v in [
+            v.topAnchor.constraint(equalTo: topAnchor),
+            v.bottomAnchor.constraint(equalTo: bottomAnchor),
+            v.leadingAnchor.constraint(equalTo: leadingAnchor),
+            v.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ] })
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        if let layer { GlassTuning.retune(layer) }
+    }
 }
 
-/// Spotlight-style lit edge: a thin stroke that catches the light along the top and bottom and
-/// dims toward the rounded ends, which lifts the card off dark wallpapers.
-private final class RimLight: NSView {
-    private let gradient = CAGradientLayer()
-    private let stroke = CAShapeLayer()
+/// Spotlight-style edge, lit from above: a crisp dark outline, a light line inside it that is brightest
+/// along the top, and a soft glow fading down from the top edge.
+@available(macOS 26.0, *)
+private final class Hairline: NSView {
     private let radius: CGFloat
 
     init(radius: CGFloat) {
         self.radius = radius
         super.init(frame: .zero)
-        wantsLayer = true
-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
-        gradient.locations = [0, 0.12, 0.88, 1]
-        stroke.fillColor = nil
-        stroke.strokeColor = NSColor.black.cgColor
-        stroke.lineWidth = 1
-        gradient.mask = stroke
-        layer?.addSublayer(gradient)
+        layerContentsRedrawPolicy = .duringViewResize
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        stroke.frame = bounds
-        stroke.path = CGPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-                             cornerWidth: radius - 0.5, cornerHeight: radius - 0.5, transform: nil)
-        CATransaction.commit()
+    private func rounded(_ inset: CGFloat) -> NSBezierPath {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius - inset, yRadius: radius - inset)
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        rounded(1).setClip()
+        NSGradient(colors: [NSColor.white.withAlphaComponent(0.07), NSColor.white.withAlphaComponent(0)])?
+            .draw(in: NSRect(x: 0, y: bounds.maxY - 6, width: bounds.width, height: 6), angle: -90)
+        NSGraphicsContext.restoreGraphicsState()
 
-    override var wantsUpdateLayer: Bool { true }
+        // Light line: brightest along the top, faint on the sides (a gradient clipped to the stroke).
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(cgPath: rounded(1).cgPath.copy(strokingWithWidth: 1, lineCap: .butt, lineJoin: .round, miterLimit: 1)).setClip()
+        NSGradient(colors: [0.24, 0.1, 0.1, 0.26].map { NSColor.white.withAlphaComponent($0) },
+                   atLocations: [0, 0.3, 0.7, 1], colorSpace: .sRGB)?.draw(in: bounds, angle: 90)
+        NSGraphicsContext.restoreGraphicsState()
 
-    override func updateLayer() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let (edge, middle): (CGFloat, CGFloat) = dark ? (0.1, 0.25) : (0.45, 0.78)
-        gradient.colors = [edge, middle, middle, edge].map { NSColor.white.withAlphaComponent($0).cgColor }
+        let outline = rounded(0.25)
+        outline.lineWidth = 0.5
+        NSColor.black.withAlphaComponent(0.9).setStroke()
+        outline.stroke()
     }
 }

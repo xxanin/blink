@@ -1,8 +1,8 @@
 import AppKit
 
 /// Panel content: the card plus a transparent margin that leaves room for its shadow and for the
-/// spring overshoot on appear. The shadow lives on this view's layer (not the window shadow) so it
-/// scales and fades together with the card during the show/hide animations.
+/// spring overshoot on appear. The shadow lives in this view (not the window shadow) so it scales and
+/// fades together with the card during the show/hide animations.
 final class CardShell: NSView {
     static let margin: CGFloat = 64
 
@@ -11,6 +11,10 @@ final class CardShell: NSView {
     /// render lighter, which flashed when the filter came off.
     private let content: NSView
     private let radius: CGFloat
+    private let shadowView = NSView()
+    /// Its own layer: AppKit resets the shadow properties of a view's backing layer.
+    private let shadowLayer = CALayer()
+    private let shadowMask = CAShapeLayer()
     private var generation = 0
     /// The running entrance squish, kept so it can be re-fitted if the card resizes mid-way.
     private var squish: Squish?
@@ -21,11 +25,17 @@ final class CardShell: NSView {
         self.radius = radius
         super.init(frame: .zero)
         wantsLayer = true
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.38)
-        shadow.shadowBlurRadius = 32
-        shadow.shadowOffset = NSSize(width: 0, height: -10)
-        self.shadow = shadow
+        // Spotlight's shadow: dark right under the card, little above. The card's own area is cut out,
+        // or the glass would pick up the shadow beneath it and turn darker.
+        shadowView.wantsLayer = true
+        shadowLayer.shadowColor = NSColor.black.cgColor
+        shadowLayer.shadowOpacity = 0.7
+        shadowLayer.shadowRadius = 20
+        shadowLayer.shadowOffset = CGSize(width: 0, height: -20)
+        shadowMask.fillRule = .evenOdd
+        shadowLayer.mask = shadowMask
+        shadowView.layer?.addSublayer(shadowLayer)
+        addSubview(shadowView)
 
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
@@ -42,8 +52,19 @@ final class CardShell: NSView {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true) // follow resizes at once
+        shadowView.frame = bounds
+        shadowLayer.frame = bounds
+        let cardPath = CGPath(roundedRect: card.frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
         // An explicit path keeps the shadow cheap (no offscreen pass over the glass).
-        layer?.shadowPath = CGPath(roundedRect: card.frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        shadowLayer.shadowPath = cardPath
+        let outside = CGMutablePath()
+        outside.addRect(bounds)
+        outside.addPath(cardPath)
+        shadowMask.frame = bounds
+        shadowMask.path = outside
+        CATransaction.commit()
     }
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
