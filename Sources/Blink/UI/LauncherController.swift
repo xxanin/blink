@@ -725,13 +725,13 @@ final class LauncherController: NSObject {
 
     func snapshotOutputPNG(_ output: String) -> Data? {
         anchor = NSPoint(x: 0, y: Self.snapshotAnswerTop)
-        let request = AIRequest(title: "Work period", icon: AIProvider.askIcon, system: "", prompt: "",
+        let request = AIRequest(title: "Disk usage", icon: AIProvider.askIcon, system: "", prompt: "",
                                 maxTokens: 0, rawCopy: false, question: nil, allowsFollowUp: false)
         answering = request
         answerDone = true
-        answerView.start(request, model: "work-period")
+        answerView.start(request, model: "disk-usage")
         answerView.append("```text\n" + output + "\n```")
-        answerView.finish(model: "work-period", seconds: 0.1, request: request)
+        answerView.finish(model: "disk-usage", seconds: 0.1, request: request)
         setAnswerVisible(true)
         return snapshotCurrentPNG()
     }
