@@ -17,7 +17,15 @@ don't care.
 
 ## Install
 
-Download `Blink.zip` from [Releases](https://github.com/xxanin/blink/releases),
+With [Homebrew](https://brew.sh):
+
+```sh
+brew tap xxanin/tap
+brew trust xxanin/tap
+brew install --cask xxanin/tap/blink
+```
+
+Or download `Blink.zip` from [Releases](https://github.com/xxanin/blink/releases),
 unzip it and move `Blink.app` to Applications. It isn't notarized, so macOS
 blocks the first launch, you can remove a quarantine flag like this:
 
