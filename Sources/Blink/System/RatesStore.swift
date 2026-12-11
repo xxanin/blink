@@ -21,7 +21,7 @@ final class RatesStore {
 
     private var cacheURL: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app.blink.launcher")
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.github.xxanin.blink")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("rates.json")
     }

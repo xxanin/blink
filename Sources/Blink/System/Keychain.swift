@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum Keychain {
-    private static let service = "app.blink.launcher"
+    private static let service = "io.github.xxanin.blink"
 
     static func get(_ account: String) -> String? {
         let query: [String: Any] = [

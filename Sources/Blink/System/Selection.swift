@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import os
 
-private let log = Logger(subsystem: "app.blink.launcher", category: "selection")
+private let log = Logger(subsystem: "io.github.xxanin.blink", category: "selection")
 
 struct Selection {
     let text: String
