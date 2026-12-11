@@ -106,9 +106,7 @@ final class FileProvider: Provider {
                 } else {
                     NSWorkspace.shared.open(url)
                 }
-                var counts = Settings.launchCounts
-                counts[e.path, default: 0] += 1
-                Settings.launchCounts = counts
+                Settings.recordLaunch(e.path)
                 return .hide
             }
         )

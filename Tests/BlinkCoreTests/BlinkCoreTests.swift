@@ -76,6 +76,8 @@ import Testing
         #expect(s("term", "Terminal")! > s("term", "Activity Monitor") ?? -1)
         #expect(s("zzz", "Safari") == nil)
         #expect(s("Safari", "Safari") == 1000)
+        #expect(s("trans", "http://nas.local:9091/transmission/web/ transmission")!
+            > s("trans", "https://www.linkedin.com/in/martin-ravens/ linkedin self")!)
     }
 }
 
@@ -293,5 +295,114 @@ import Testing
         #expect(ScriptHeader.parse("# mode: loud", fileName: "x").mode == .silent)
         #expect(ScriptHeader.parse("# see: https://example.com", fileName: "x").title == "X")
         #expect(ScriptHeader.parse("echo '# blink: nope'", fileName: "x").title == "X")
+    }
+}
+
+@Suite struct DateQueryTests {
+    // Friday 2026-12-11 15:30 UTC.
+    let now = Date(timeIntervalSince1970: 1_797_003_000)
+    var cal: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }
+
+    func day(_ s: String) -> String {
+        guard case .date(let d, _)? = DateQuery.parse(s, now: now, calendar: cal) else { return "nil" }
+        let c = cal.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+
+    func span(_ s: String) -> String {
+        guard case .span(let a, let b, let u)? = DateQuery.parse(s, now: now, calendar: cal) else { return "nil" }
+        return DateQuery.describe(from: a, to: b, unit: u, calendar: cal).text
+    }
+
+    @Test func days() {
+        #expect(day("today") == "2026-12-11")
+        #expect(day("tomorrow") == "2026-12-12")
+        #expect(day("next friday") == "2026-12-18")
+        #expect(day("this friday") == "2026-12-11")
+        #expect(day("last monday") == "2026-12-07")
+        #expect(day("next month") == "2027-01-11")
+        #expect(day("christmas") == "2026-12-25")
+        #expect(day("new year") == "2027-01-01")
+        #expect(day("dec 1") == "2027-12-01")
+        #expect(day("25th of march 2027") == "2027-03-25")
+        #expect(day("2026-02-28") == "2026-02-28")
+    }
+
+    @Test func offsets() {
+        #expect(day("in 3 days") == "2026-12-14")
+        #expect(day("in two weeks") == "2026-12-25")
+        #expect(day("a week ago") == "2026-12-04")
+        #expect(day("100 days from today") == "2027-03-21")
+        #expect(day("2 weeks after christmas") == "2027-01-08")
+        #expect(day("3 days before new year's eve") == "2026-12-28")
+        #expect(day("today + 1 year") == "2027-12-11")
+        #expect(day("christmas-2 days") == "2026-12-23")
+        guard case .date(let d, true)? = DateQuery.parse("3 hours from now", now: now, calendar: cal) else {
+            Issue.record("no time"); return
+        }
+        #expect(d.timeIntervalSince(now) == 3 * 3600)
+    }
+
+    @Test func spans() {
+        #expect(span("days until christmas") == "14 days")
+        #expect(span("how many days till xmas?") == "14 days")
+        #expect(span("weeks until christmas") == "2 weeks")
+        #expect(span("days since dec 1") == "10 days")
+        #expect(span("days between jan 1 2026 and dec 25 2026") == "358 days")
+        #expect(span("months until jul 4") == "6 months, 23 days")
+    }
+
+    @Test func notDates() {
+        for s in ["safari", "now", "sun", "wed", "5 days", "3pm london", "1+1", "may", "march", "next", "in"] {
+            #expect(DateQuery.parse(s, now: now, calendar: cal) == nil, "\(s)")
+        }
+    }
+}
+
+@Suite struct WebAddressTests {
+    func url(_ s: String) -> String? { WebAddress.url(from: s)?.absoluteString }
+
+    @Test func addresses() {
+        #expect(url("github.com") == "https://github.com")
+        #expect(url("github.com/foo/bar?x=1") == "https://github.com/foo/bar?x=1")
+        #expect(url("http://example.org") == "http://example.org")
+        #expect(url("localhost:3000") == "http://localhost:3000")
+        #expect(url("192.168.1.1/admin") == "http://192.168.1.1/admin")
+        #expect(url("www.example.zz") == "https://www.example.zz")
+        #expect(url("docs.rs/serde") == "https://docs.rs/serde")
+    }
+
+    @Test func notAddresses() {
+        for s in ["readme.md", "Safari.app", "main.py", "1.2.3.4", "3.14", "foo bar.com", "me@mail.com", "notes", "x.c"] {
+            #expect(url(s) == nil, "\(s)")
+        }
+    }
+}
+
+@Suite struct DictionaryEntryTests {
+    @Test func senses() {
+        let raw = "run | rən | verb (runs) (, running | ˈrəniNG |) 1 [no object] move at a speed faster than a walk: the dog ran across the road | she ran. • run as a sport: I run every morning. 2 pass or cause to pass quickly: he ran his eye along the shelf. noun 1 an act of running: I go for a run every morning. ORIGIN Old English."
+        let e = DictionaryEntry.parse(raw)
+        #expect(e.pronunciation == "rən")
+        #expect(e.senses.count == 3)
+        #expect(e.senses[0] == .init(partOfSpeech: "verb", definition: "move at a speed faster than a walk",
+                                     examples: ["the dog ran across the road", "she ran"],
+                                     subsenses: [.init(partOfSpeech: "verb", definition: "run as a sport",
+                                                       examples: ["I run every morning"])]))
+        #expect(e.senses[1].definition == "pass or cause to pass quickly")
+        #expect(e.senses[2].partOfSpeech == "noun")
+        #expect(e.senses[2].definition == "an act of running")
+        #expect(e.origin == "Old English.")
+    }
+
+    @Test func singleSense() {
+        let e = DictionaryEntry.parse("serendipity ser·en·dip·i·ty | ˌserənˈdipədē | noun the occurrence of events by chance in a happy way: a fortunate stroke of serendipity. ORIGIN 1754.")
+        #expect(e.senses == [.init(partOfSpeech: "noun", definition: "the occurrence of events by chance in a happy way",
+                                   examples: ["a fortunate stroke of serendipity"])])
+        #expect(e.origin == "1754.")
     }
 }

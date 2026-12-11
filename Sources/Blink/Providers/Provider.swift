@@ -13,6 +13,7 @@ struct ResultItem {
         case ai(AIRequest)     // stream a model reply into the panel
         case showAnswer(AnswerHistory.Entry) // reopen an earlier answer
         case script(Script)    // run a script from ~/.config/blink/scripts
+        case document(Document) // read-only text in the answer view (dictionary entry, OCR)
     }
 
     var title: String
@@ -27,6 +28,27 @@ struct ResultItem {
     var id: String? = nil
     /// `alternate` is true when ⇧ is held: reveal in Finder, force quit, SIGKILL.
     var perform: (_ alternate: Bool) -> Outcome
+}
+
+/// Text to read in the answer view. `load` may be slow (OCR); the view shows a spinner until it returns.
+struct Document {
+    struct Content {
+        var body: NSAttributedString
+        /// What ↩ copies; empty when there's nothing to copy (a failure).
+        var copy: String
+        var status: String
+    }
+
+    var title: String
+    var icon: NSImage
+    var loading = ""
+    /// Shown instead of `loading` once loading has taken a few seconds.
+    var slowLoading: String? = nil
+    /// Footer hints once loaded, e.g. "↩ Copy · ⇧↩ Dictionary · ⎋ Back".
+    var hint = "↩ Copy · ⎋ Back"
+    /// ⇧↩, if the document has a second action.
+    var alternate: (() -> Void)? = nil
+    var load: @MainActor () async -> Content
 }
 
 protocol Provider: AnyObject {

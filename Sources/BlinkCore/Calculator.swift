@@ -9,7 +9,7 @@ import Foundation
 ///     postfix := primary ('!')?
 ///     primary := number | '(' expr ')' | ident | ident '(' args ')'
 public enum Calculator {
-    public enum Error: Swift.Error { case syntax, unknown(String), domain }
+    public enum Error: Swift.Error { case syntax, unknown, domain }
 
     /// Returns a value only for inputs that look like math (more than a single
     /// number or name) so plain words and numbers don't trigger it.
@@ -53,9 +53,8 @@ public enum Calculator {
                     var k = j + 1
                     if k < chars.count, chars[k] == "-" || chars[k] == "+" { k += 1 }
                     if k < chars.count, chars[k].isNumber {
-                        str.append("e")
-                        if chars[j + 1] == "-" { str.append("-") }
-                        j = (chars[j + 1] == "-" || chars[j + 1] == "+") ? j + 2 : j + 1
+                        str += chars[j + 1] == "-" ? "e-" : "e"
+                        j = k
                         while j < chars.count, chars[j].isNumber { str.append(chars[j]); j += 1 }
                     }
                 }
@@ -193,7 +192,7 @@ public enum Calculator {
                 case "pi", "π": return .pi
                 case "e": return M_E
                 case "tau": return 2 * .pi
-                default: throw Error.unknown(name)
+                default: throw Error.unknown
                 }
             default:
                 throw Error.syntax
@@ -225,7 +224,7 @@ public enum Calculator {
                 return (try one()).rounded()
             case "min": guard let m = a.min() else { throw Error.syntax }; return m
             case "max": guard let m = a.max() else { throw Error.syntax }; return m
-            default: throw Error.unknown(name)
+            default: throw Error.unknown
             }
         }
     }

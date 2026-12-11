@@ -68,9 +68,7 @@ final class AppProvider: Provider {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: config)
-        var counts = Settings.launchCounts
-        counts[app.path, default: 0] += 1
-        Settings.launchCounts = counts
+        Settings.recordLaunch(app.path)
     }
 
     // MARK: - Indexing

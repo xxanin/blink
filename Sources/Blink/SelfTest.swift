@@ -20,7 +20,7 @@ enum SelfTest {
         let providers: [(String, Provider)] = [
             ("apps", apps), ("calc", CalculatorProvider()), ("currency", CurrencyProvider()),
             ("units", UnitProvider()), ("time", TimeZoneProvider()), ("system", SystemProvider()),
-            ("commands", CommandProvider()),
+            ("commands", CommandProvider()), ("dates", DateProvider()), ("url", WebAddressProvider()),
         ]
         print("missing symbols: \(SystemProvider.missingSymbols())")
         let iconStart = Date()
@@ -29,7 +29,8 @@ enum SelfTest {
               + noIcon.joined(separator: ", "))
         for q in ["saf", "term", "2+2*3", "100 usd to eur", "50€", "5 km to mi", "100 f", "2 gb mb", "10 pounds",
                   "time in tokyo", "15:00 nyc to warsaw", "9pm in la", "wifi", "dark mode", "lock", "full disk",
-                  "restart", "kil", "set"] {
+                  "restart", "kil", "set", "days until christmas", "in 3 weeks", "3 hours from now",
+                  "github.com/x", "localhost:8080", "readme.md", "port", "color"] {
             let t = Date()
             let items = providers.flatMap { $0.1.results(for: q) }.sorted { $0.score > $1.score }
             let ms = Date().timeIntervalSince(t) * 1000
@@ -42,6 +43,17 @@ enum SelfTest {
         let all = procs.results(for: "")
         print(String(format: "processes: %d listed in %.1fms; top: ", all.count, Date().timeIntervalSince(t) * 1000)
               + all.prefix(3).map(\.title).joined(separator: ", "))
+        let portStart = Date()
+        let ports = PortProvider().results(for: "")
+        print(String(format: "ports: %d in %.1fms: ", ports.count, Date().timeIntervalSince(portStart) * 1000)
+              + ports.prefix(6).map { "\($0.title) [\($0.subtitle ?? "")]" }.joined(separator: " | "))
+        let define = DefineProvider()
+        for w in ["serendipity", "run", "xqzw"] {
+            let t = Date()
+            let rows = define.results(for: w)
+            print(String(format: "define %@ %.1fms %d: ", w, Date().timeIntervalSince(t) * 1000, rows.count)
+                  + rows.prefix(3).map { "\($0.title) [\($0.subtitle ?? "")]" }.joined(separator: " | "))
+        }
         print("kill finder → " + (procs.results(for: "finder").first.map { "\($0.title) [\($0.subtitle ?? "")]" } ?? "none"))
         let fileStart = Date()
         let files = FileProvider()
@@ -56,19 +68,55 @@ enum SelfTest {
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             let dir = CommandLine.arguments[i + 1]
             let launcher = LauncherController()
-            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("settings", "net"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ch"), ("ask", "? flush dns cache"), ("instruct", "> "), ("files", "f ")] {
+            for (name, q) in [("empty", ""), ("apps", "s"), ("time", "15:00 nyc to warsaw"), ("system", "dark"), ("settings", "net"), ("calc", "(12+30)*2.5"), ("currency", "100 usd to eur"), ("kill", "kill ch"), ("ask", "? flush dns cache"), ("instruct", "> "), ("files", "f "), ("port", "port "), ("define", "define run"), ("date", "2 weeks after christmas"), ("url", "github.com")] {
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
                 try? launcher.snapshotPNG(query: q)?.write(to: url)
                 print("snapshot → \(url.path)")
             }
-            let answer = "Use `ls` with flags:\n\n```sh\nls -la ~/Downloads\nfind . -name '*.pdf' | head\n```\n\nThe `-a` flag shows hidden files."
+            let answer = "`ls` with flags:\n\n```sh\nls -la ~/Downloads\nfind . -name '*.pdf' | head\n```\n\nHidden files need `-a`."
             let url = URL(fileURLWithPath: dir).appendingPathComponent("answer.png")
             try? launcher.snapshotAnswerPNG(answer)?.write(to: url)
             print("snapshot → \(url.path)")
+            let output = "Disk usage\n\n  Downloads   12.4 GB\n  Movies       8.1 GB\n  Library     31.7 GB\n\nTotal 52.2 GB · 3 folders over 5 GB"
+            let outURL = URL(fileURLWithPath: dir).appendingPathComponent("output.png")
+            try? launcher.snapshotOutputPNG(output)?.write(to: outURL)
+            print("snapshot → \(outURL.path)")
+            if case .document(let doc)? = DefineProvider().results(for: "run").first?.perform(false) {
+                let defURL = URL(fileURLWithPath: dir).appendingPathComponent("define-page.png")
+                try? launcher.snapshotDocumentPNG(doc)?.write(to: defURL)
+                print("snapshot → \(defURL.path)")
+            }
+            if let image = ocrSample() {
+                let t = Date()
+                var done: String??
+                Task { done = .some(await OCRProvider.recognize(image)) }
+                while done == nil, Date().timeIntervalSince(t) < 30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+                print(String(format: "ocr %.2fs: ", Date().timeIntervalSince(t)) + String(describing: done))
+                let ocrURL = URL(fileURLWithPath: dir).appendingPathComponent("ocr.png")
+                try? launcher.snapshotDocumentPNG(OCRProvider.document(image))?.write(to: ocrURL)
+                print("snapshot → \(ocrURL.path)")
+            }
         }
         if CommandLine.arguments.contains("--ai") { aiTest() }
         print("rates: \(rates.rates.count) currencies, updated \(rates.updated.map { "\($0)" } ?? "never")")
         exit(0)
+    }
+
+    /// A small "screenshot" with text in two languages, for the OCR snapshot.
+    private static func ocrSample() -> CGImage? {
+        let size = NSSize(width: 900, height: 260)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let font = NSFont.systemFont(ofSize: 34)
+            let lines = ["Invoice #4821 — due 2026-12-24", "Total: 1,250.00 EUR", "Дякую за швидку відповідь!"]
+            for (i, line) in lines.enumerated() {
+                (line as NSString).draw(at: NSPoint(x: 30, y: 190 - CGFloat(i) * 70),
+                                        withAttributes: [.font: font, .foregroundColor: NSColor.black])
+            }
+            return true
+        }
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
     // MARK: - Memory

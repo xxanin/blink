@@ -17,7 +17,7 @@ final class LauncherPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false // drawn by CardShell so it animates with the card
+        hasShadow = false // drawn by CardShell unless the shell leaves it to the window
         hidesOnDeactivate = false
         isMovable = false
         isReleasedWhenClosed = false
@@ -25,6 +25,12 @@ final class LauncherPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// Spotlight's window keeps the active glass look whatever the key state, which is what draws the
+    /// glass's lit rim, and AppKit would otherwise switch looks as the panel becomes key mid-animation.
+    @objc func _hasActiveAppearanceIgnoringKeyFocus() -> Bool { true }
+    /// Spotlight's window shadow style: a crisp dark outline and a soft shadow, mostly below.
+    @objc func shadowOptions() -> UInt { 1 }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {

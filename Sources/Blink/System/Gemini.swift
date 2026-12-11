@@ -59,7 +59,7 @@ final class Gemini: AIBackend {
 
     func chat(system: String, prompt: String, image: Data?, maxTokens: Int,
               onText: @escaping (String) -> Void,
-              completion: @escaping (Result<AIStats, Error>) -> Void) -> Task<Void, Never> {
+              completion: @escaping (Result<Void, Error>) -> Void) -> Task<Void, Never> {
         chat(system: system, prompt: prompt, image: image, maxTokens: maxTokens, readURLs: false,
              onText: onText, completion: completion)
     }
@@ -67,8 +67,11 @@ final class Gemini: AIBackend {
     /// `readURLs`: let the model fetch the pages linked in the prompt.
     func chat(system: String, prompt: String, image: Data? = nil, maxTokens: Int, readURLs: Bool,
               onText: @escaping (String) -> Void,
-              completion: @escaping (Result<AIStats, Error>) -> Void) -> Task<Void, Never> {
+              completion: @escaping (Result<Void, Error>) -> Void) -> Task<Void, Never> {
         let key = Settings.googleAPIKey
+        guard !key.isEmpty else {
+            return Task { @MainActor in if !Task.isCancelled { completion(.failure(Failure.noKey)) } }
+        }
         let model = model
         var body: [String: Any] = [
             "generationConfig": [
@@ -97,43 +100,18 @@ final class Gemini: AIBackend {
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let start = Date()
-        return Task { [session] in
-            do {
-                if key.isEmpty { throw Failure.noKey }
-                let (bytes, resp) = try await session.bytes(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code != 200 {
-                    var data = Data()
-                    for try await b in bytes { data.append(b) }
-                    throw Failure.server(Gemini.errorMessage(data, code: code))
-                }
-                var tokens = 0
-                for try await line in bytes.lines {
-                    try Task.checkCancellation()
-                    guard line.hasPrefix("data:"),
-                          let obj = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
-                    else { continue }
-                    if let err = obj["error"] as? [String: Any] {
-                        throw Failure.server(err["message"] as? String ?? "The Google AI API returned an error.")
-                    }
-                    let parts = ((obj["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"]
-                        as? [[String: Any]] ?? []
-                    for part in parts where part["thought"] as? Bool != true {
-                        if let text = part["text"] as? String, !text.isEmpty {
-                            await MainActor.run { if !Task.isCancelled { onText(text) } }
-                        }
-                    }
-                    if let n = (obj["usageMetadata"] as? [String: Any])?["candidatesTokenCount"] as? Int { tokens = n }
-                }
-                let stats = AIStats(seconds: Date().timeIntervalSince(start), tokens: tokens)
-                await MainActor.run { if !Task.isCancelled { completion(.success(stats)) } }
-            } catch {
-                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-                let mapped = Gemini.map(error)
-                await MainActor.run { if !Task.isCancelled { completion(.failure(mapped)) } }
-            }
-        }
+        return AI.stream(req, session: session,
+                         httpError: { data, code in Failure.server(Gemini.errorMessage(data, code: code)) },
+                         mapError: Gemini.map,
+                         texts: { obj in
+                             if let err = obj["error"] as? [String: Any] {
+                                 throw Failure.server(err["message"] as? String ?? "The Google AI API returned an error.")
+                             }
+                             let parts = ((obj["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"]
+                                 as? [[String: Any]] ?? []
+                             return parts.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }
+                         },
+                         onText: onText, completion: completion)
     }
 
     private static func errorMessage(_ data: Data, code: Int) -> String {

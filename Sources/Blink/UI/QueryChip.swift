@@ -3,7 +3,7 @@ import AppKit
 /// Prefixes that switch what the query does. Typing one followed by a space turns it into a chip in front
 /// of the text; the query the providers see still starts with the prefix.
 enum QueryPrefix: CaseIterable {
-    case ask, instruct, kill, files
+    case ask, instruct, kill, files, port, define
 
     /// What's typed: "?" then a space. The first one is canonical (`prefix`); the rest are shortcuts.
     var triggers: [String] {
@@ -12,6 +12,8 @@ enum QueryPrefix: CaseIterable {
         case .instruct: [">"]
         case .kill: ["kill", "k"]
         case .files: ["f"]
+        case .port: ["port", "ports"]
+        case .define: ["define", "def"]
         }
     }
 
@@ -24,6 +26,8 @@ enum QueryPrefix: CaseIterable {
         case .instruct: "Instruct"
         case .kill: "Kill"
         case .files: "Files"
+        case .port: "Port"
+        case .define: "Define"
         }
     }
 
@@ -32,6 +36,8 @@ enum QueryPrefix: CaseIterable {
         case .ask, .instruct: AIProvider.tint
         case .kill: .systemRed
         case .files: .systemBlue
+        case .port: .systemTeal
+        case .define: .systemBrown
         }
     }
 

@@ -28,6 +28,12 @@ final class AnswerView: NSView {
     var statusText: String { status.stringValue }
     var displayedText: String { textView.string }
     private var renderPending = false
+    /// Segments before the last one don't change while the text streams in, so they stay in the text storage
+    /// as rendered and only what follows them is rendered again.
+    private var settled: [AnswerText.Segment] = []
+    private var settledLength = 0
+    /// Follow the end of the text while it streams in; finished text stays where it is.
+    private var streaming = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -49,6 +55,7 @@ final class AnswerView: NSView {
         sources = []
         diffBase = nil
         isFailed = false
+        streaming = true
         render()
         spinner.isHidden = false
         spinner.startAnimation(nil)
@@ -67,7 +74,7 @@ final class AnswerView: NSView {
             guard let self else { return }
             self.renderPending = false
             self.render()
-            self.textView.scrollToEndOfDocument(nil)
+            if self.streaming { self.textView.scrollToEndOfDocument(nil) }
         }
     }
 
@@ -83,13 +90,14 @@ final class AnswerView: NSView {
     /// - Parameters:
     ///   - sources: Wikipedia articles the answer was based on, listed (and linked) under it.
     ///   - note: extra footer text, e.g. when the answer came from the history.
-    func finish(model: String, stats: AIStats, request: AIRequest, sources: [String] = [], note: String? = nil) {
+    func finish(model: String, seconds: Double, request: AIRequest, sources: [String] = [], note: String? = nil) {
         self.sources = sources
         diffBase = request.diffBase
+        streaming = false
         render()
         spinner.stopAnimation(nil)
         spinner.isHidden = true
-        status.stringValue = [model, String(format: "%.1f s", stats.seconds), note].compactMap { $0 }.joined(separator: " · ")
+        status.stringValue = [model, String(format: "%.1f s", seconds), note].compactMap { $0 }.joined(separator: " · ")
         setHint(Self.hints(for: request, text: text))
     }
 
@@ -113,6 +121,7 @@ final class AnswerView: NSView {
 
     func fail(_ message: String) {
         isFailed = true
+        streaming = false
         spinner.stopAnimation(nil)
         spinner.isHidden = true
         status.stringValue = "Failed"
@@ -123,7 +132,24 @@ final class AnswerView: NSView {
         attr.append(NSAttributedString(string: message, attributes: [
             .font: Self.bodyFont, .foregroundColor: NSColor.systemRed,
         ]))
+        resetRender()
         textView.textStorage?.setAttributedString(attr)
+    }
+
+    /// Text laid out by the caller (a dictionary entry); `text` is what ↩ copies.
+    func showDocument(_ body: NSAttributedString, text: String, status: String, hint: String) {
+        self.text = text
+        sources = []
+        diffBase = nil
+        isFailed = false
+        streaming = false
+        resetRender()
+        textView.textStorage?.setAttributedString(body)
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        self.status.stringValue = status
+        self.status.textColor = .tertiaryLabelColor
+        setHint(hint)
     }
 
     func clear() {
@@ -131,6 +157,7 @@ final class AnswerView: NSView {
         sources = []
         diffBase = nil
         icon.image = nil
+        resetRender()
         textView.textStorage?.setAttributedString(NSAttributedString())
     }
 
@@ -146,12 +173,8 @@ final class AnswerView: NSView {
     /// `maxHeight` (what fits on screen), and only then with a scroller.
     /// Measured off-screen at the panel's fixed text width, so it's right even before layout runs.
     func preferredHeight(panelWidth: CGFloat, maxHeight: CGFloat) -> CGFloat {
-        let storage = NSTextStorage(attributedString: textView.attributedString())
-        let lm = NSLayoutManager()
-        let tc = NSTextContainer(size: NSSize(width: panelWidth - 44, height: .greatestFiniteMagnitude))
-        tc.lineFragmentPadding = 0
-        lm.addTextContainer(tc)
-        storage.addLayoutManager(lm)
+        let (lm, tc) = measuring
+        tc.size = NSSize(width: panelWidth - 44 + 2 * Self.pillPadding, height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
         let textHeight = ceil(lm.usedRect(for: tc).height + textView.textContainerInset.height * 2)
         let chrome = Self.headerHeight + Self.textGap + Self.footerHeight
@@ -164,10 +187,21 @@ final class AnswerView: NSView {
         return chrome + min(max(textHeight, 28), maxText)
     }
 
+    /// A second layout of the text view's own storage, so measuring doesn't copy the text and only edits
+    /// are laid out again.
+    private lazy var measuring: (NSLayoutManager, NSTextContainer) = {
+        let lm = NSLayoutManager()
+        let tc = NSTextContainer()
+        tc.lineFragmentPadding = Self.pillPadding
+        lm.addTextContainer(tc)
+        textView.textStorage?.addLayoutManager(lm)
+        return (lm, tc)
+    }()
+
     // MARK: - Rendering
 
-    private static let bodyFont = NSFont.systemFont(ofSize: 15)
-    private static let bodyAttributes: [NSAttributedString.Key: Any] = {
+    static let bodyFont = NSFont.systemFont(ofSize: 15)
+    static let bodyAttributes: [NSAttributedString.Key: Any] = {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
         p.paragraphSpacing = 8
@@ -175,27 +209,45 @@ final class AnswerView: NSView {
     }()
 
     private func render() {
+        guard let storage = textView.textStorage else { return }
         let out = NSMutableAttributedString()
+        var keep = 0 // characters at the start of the storage that stay as they are
         if let diffBase, let diff = WordDiff.diff(diffBase, text) {
+            resetRender()
             out.append(Self.diffText(diff))
         } else {
             let segments = AnswerText.segments(text)
-            for (i, seg) in segments.enumerated() {
-                let last = i == segments.count - 1
-                switch seg {
-                // Paragraph spacing already separates paragraphs; blank lines would double it.
-                case .text(let t):
-                    let para = NSMutableAttributedString(attributedString: Self.inlineMarkdown(
-                        t.replacingOccurrences(of: "\n{2,}", with: "\n", options: .regularExpression)))
-                    if i > 0, case .code = segments[i - 1] { Self.addSpaceAbove(para) }
-                    out.append(para)
-                    if !last { out.append(NSAttributedString(string: "\n", attributes: Self.bodyAttributes)) }
-                case .code(let c): out.append(Self.codeBlock(c, terminated: !last))
-                }
+            if segments.count <= settled.count || !segments.starts(with: settled) { resetRender() }
+            keep = settledLength
+            for i in settled.count..<segments.count {
+                out.append(Self.rendered(segments, at: i))
+                if i < segments.count - 1 { settledLength = keep + out.length }
             }
+            settled = Array(segments.dropLast())
         }
         if !sources.isEmpty { out.append(Self.sourceList(sources)) }
-        textView.textStorage?.setAttributedString(out)
+        storage.replaceCharacters(in: NSRange(location: keep, length: storage.length - keep), with: out)
+    }
+
+    private func resetRender() {
+        settled = []
+        settledLength = 0
+    }
+
+    /// One segment; how it looks depends only on the segment before it and whether it is the last one.
+    private static func rendered(_ segments: [AnswerText.Segment], at i: Int) -> NSAttributedString {
+        let last = i == segments.count - 1
+        switch segments[i] {
+        // Paragraph spacing already separates paragraphs; blank lines would double it.
+        case .text(let t):
+            let para = NSMutableAttributedString(attributedString: inlineMarkdown(
+                t.replacingOccurrences(of: "\n{2,}", with: "\n", options: .regularExpression)))
+            if i > 0, case .code = segments[i - 1] { addSpaceAbove(para) }
+            if !last { para.append(NSAttributedString(string: "\n", attributes: bodyAttributes)) }
+            return para
+        case .code(let c):
+            return codeBlock(c, terminated: !last)
+        }
     }
 
     /// "earlier question › follow-up": where the answer came from, quietly, like a path bar.
@@ -226,7 +278,7 @@ final class AnswerView: NSView {
                 // "~~was~~ were", not "~~was~~were" (display only — the copied text is unchanged).
                 if case .removed? = previous { out.append(NSAttributedString(string: " ", attributes: bodyAttributes)) }
                 s = t
-                attrs[.backgroundColor] = NSColor.systemGreen.withAlphaComponent(0.22)
+                attrs[.pill] = NSColor.systemGreen.withAlphaComponent(0.22)
             }
             out.append(NSAttributedString(string: s, attributes: attrs))
             previous = part
@@ -256,10 +308,10 @@ final class AnswerView: NSView {
     private static func codeBlock(_ code: String, terminated: Bool) -> NSAttributedString {
         let block = RoundedTextBlock()
         block.setContentWidth(100, type: .percentageValueType)
-        block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(12, type: .absoluteValueType, for: .padding, edge: .maxX)
-        block.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minY)
-        block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxY) // + the last line's lineSpacing
+        block.setWidth(14, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(14, type: .absoluteValueType, for: .padding, edge: .maxX)
+        block.setWidth(11, type: .absoluteValueType, for: .padding, edge: .minY)
+        block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxY) // + the last line's lineSpacing
         let p = NSMutableParagraphStyle()
         p.textBlocks = [block]
         p.lineSpacing = 3
@@ -292,7 +344,7 @@ final class AnswerView: NSView {
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
                 attrs[.font] = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.08)
+                attrs[.pill] = NSColor.labelColor.withAlphaComponent(0.08)
                 // Room for the rounded background (drawn wider by RoundedBackgrounds): spacing after
                 // the character before and the code's last character, so copied text stays as is.
                 if out.length > 0 { out.addAttribute(.kern, value: Self.pillPadding, range: NSRange(location: out.length - 1, length: 1)) }
@@ -327,7 +379,8 @@ final class AnswerView: NSView {
         textView.isSelectable = true
         textView.drawsBackground = false
         textView.textContainerInset = NSSize(width: 0, height: 2)
-        textView.textContainer?.lineFragmentPadding = 0
+        // Room for pills at line starts: padding, not inset — NSTextView clips drawing to the inset.
+        textView.textContainer?.lineFragmentPadding = Self.pillPadding
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -371,8 +424,8 @@ final class AnswerView: NSView {
             title.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
 
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22 - Self.pillPadding),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22 + Self.pillPadding),
             scroll.bottomAnchor.constraint(equalTo: footerLine.topAnchor, constant: -Self.textGap),
 
             footerLine.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -390,30 +443,41 @@ final class AnswerView: NSView {
     }
 }
 
-/// Code block background as macOS draws them: rounded, with a soft fill and a hairline edge.
+/// Code block background as macOS draws grouped content: a borderless system fill with soft corners.
 private final class RoundedTextBlock: NSTextBlock {
     override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?, characterRange charRange: NSRange,
                                  layoutManager: NSLayoutManager) {
-        let box = NSBezierPath(roundedRect: frameRect.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
-        NSColor.labelColor.withAlphaComponent(0.055).setFill()
-        box.fill()
-        NSColor.labelColor.withAlphaComponent(0.1).setStroke()
-        box.lineWidth = 0.5
-        box.stroke()
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: frameRect, xRadius: 12, yRadius: 12).fill()
     }
 }
 
-/// Draws text backgrounds (inline code, diff highlights) as rounded pills a little wider than the text.
+private extension NSAttributedString.Key {
+    static let pill = NSAttributedString.Key("BlinkPill")
+}
+
+/// Draws `.pill` runs (inline code, diff highlights) as rounded backgrounds a little wider than the text.
+/// Not `.backgroundColor`: AppKit clips that to the line fragment, cutting pills at line starts and the last line.
 private final class RoundedBackgrounds: NSLayoutManager {
-    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
-                                          forCharacterRange charRange: NSRange, color: NSColor) {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage, let tc = textContainers.first else { return }
         let pad = AnswerView.pillPadding
-        for i in 0..<rectCount {
-            var r = rectArray[i]
-            r.origin.x -= pad
-            r.size.width += pad
-            r = r.insetBy(dx: 0, dy: 1.5)
-            NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.pill, in: chars) { value, range, _ in
+            guard let color = value as? NSColor,
+                  let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+            color.setFill()
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: glyphs) { line, _, _, lineGlyphs, _ in
+                let g = NSIntersectionRange(glyphs, lineGlyphs)
+                guard g.length > 0 else { return }
+                let box = self.boundingRect(forGlyphRange: g, in: tc)
+                let baseline = line.minY + self.location(forGlyphAt: g.location).y
+                let r = NSRect(x: box.minX - pad + origin.x, y: baseline - font.ascender - 1.5 + origin.y,
+                               width: box.width + pad, height: font.ascender - font.descender + 3)
+                NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+            }
         }
     }
 }

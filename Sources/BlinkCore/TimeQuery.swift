@@ -103,12 +103,8 @@ public struct TimeQuery {
 
     static func resolve(_ phrase: String) -> Zone? {
         guard let tz = zones[phrase] else { return nil }
-        let name: String
-        if phrase.count <= 3 || abbreviations.contains(phrase) {
-            name = abbreviations.contains(phrase) ? phrase.uppercased() : cityName(tz)
-        } else {
-            name = phrase.capitalized
-        }
+        let name = abbreviations.contains(phrase) ? phrase.uppercased()
+            : phrase.count <= 3 ? cityName(tz) : phrase.capitalized
         return Zone(tz: tz, name: name)
     }
 

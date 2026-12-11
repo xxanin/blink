@@ -10,7 +10,7 @@ enum Icons {
         c.countLimit = 400
         return c
     }()
-    static let size = NSSize(width: 32, height: 32)
+    static let size = NSSize(width: 44, height: 44)
 
     static func file(_ path: String) -> NSImage {
         let key = "\(appearanceKey):\(path)" as NSString
@@ -51,13 +51,14 @@ enum Icons {
         let key = "tile:\(appearanceKey):\(symbol):\(color.description)" as NSString
         if let img = cache.object(forKey: key) { return img }
         // Secondary layer (e.g. the disc behind a checkmark) is faint so cut-out glyphs stay visible.
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        let config = NSImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
             .applying(.init(paletteColors: [.white, .white.withAlphaComponent(0.3)]))
         let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         let img = NSImage(size: size, flipped: false) { rect in
-            let tile = rect.insetBy(dx: 2, dy: 2)
-            let path = NSBezierPath(roundedRect: tile, xRadius: 7, yRadius: 7)
+            // The size of an app icon's artwork within the same canvas.
+            let tile = rect.insetBy(dx: 4.5, dy: 4.5)
+            let path = NSBezierPath(roundedRect: tile, xRadius: 8, yRadius: 8)
             NSGradient(starting: color.blended(withFraction: 0.25, of: .white) ?? color, ending: color)?
                 .draw(in: path, angle: -90)
             if let glyph {

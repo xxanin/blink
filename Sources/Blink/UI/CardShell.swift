@@ -16,17 +16,24 @@ final class CardShell: NSView {
     private let shadowLayer = CALayer()
     private let shadowMask = CAShapeLayer()
     private var generation = 0
-    /// The running entrance squish, kept so it can be re-fitted if the card resizes mid-way.
-    private var squish: Squish?
+    private var blurred: [NSView] = []
+    /// Start of the running entrance squish, kept so it can be re-fitted if the card resizes mid-way.
+    private var squishStart: CFTimeInterval?
+    /// Entrance motion: the width springs in from 109%, dipping just under 100% before settling (Spotlight's).
+    private static let squish = Spring(from: 1.09, stiffness: 563, damping: 24.8) // ζ ≈ 0.52
+    /// False when the window draws the shadow instead (the glass card uses Spotlight's window shadow).
+    let drawsShadow: Bool
 
-    init(card: NSView, content: NSView, radius: CGFloat) {
+    init(card: NSView, content: NSView, radius: CGFloat, drawsShadow: Bool = true) {
         self.card = card
         self.content = content
         self.radius = radius
+        self.drawsShadow = drawsShadow
         super.init(frame: .zero)
         wantsLayer = true
         // Spotlight's shadow: dark right under the card, little above. The card's own area is cut out,
         // or the glass would pick up the shadow beneath it and turn darker.
+        shadowView.isHidden = !drawsShadow
         shadowView.wantsLayer = true
         shadowLayer.shadowColor = NSColor.black.cgColor
         shadowLayer.shadowOpacity = 0.7
@@ -52,6 +59,7 @@ final class CardShell: NSView {
 
     override func layout() {
         super.layout()
+        guard drawsShadow else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true) // follow resizes at once
         shadowView.frame = bounds
@@ -70,30 +78,31 @@ final class CardShell: NSView {
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Scale about the card's center (AppKit-backed layers are anchored at their bottom-left).
-    private func scaled(x: CGFloat, y: CGFloat) -> CATransform3D {
+    private func scaled(x: CGFloat) -> CATransform3D {
         let c = CGPoint(x: bounds.midX, y: bounds.midY)
         var t = CATransform3DMakeTranslation(c.x, c.y, 0)
-        t = CATransform3DScale(t, x, y, 1)
+        t = CATransform3DScale(t, x, 1, 1)
         return CATransform3DTranslate(t, -c.x, -c.y, 0)
     }
 
-    /// Spotlight-style entrance: no zoom — the card squishes in horizontally from slightly wide,
-    /// overshoots a touch and pushes back, while the height takes a springy "impact" as it lands.
+    /// Spotlight's entrance (measured from screen recordings): the window fades in over 0.1 s while the text
+    /// sharpens, and the width springs in from 109%, dipping just under 100% before settling. The height stays.
+    /// The fade is on the window so its shadow fades along.
     func animateIn() {
         generation += 1
-        squish = nil
+        squishStart = nil
         guard let layer else { return }
         layer.removeAllAnimations()
-        content.layer?.removeAllAnimations()
+        removeBlur()
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self, current = generation] in
             guard let self, self.generation == current else { return }
-            self.content.contentFilters = [] // a zero-radius blur still costs an offscreen pass
+            self.removeBlur() // a zero-radius blur still costs an offscreen pass
         }
-        add(fade(from: 0, to: 1, duration: 0.15, timing: .easeOut), to: layer)
+        fadeWindow(to: 1, duration: 0.1, timing: .linear)
         if !reduceMotion {
-            addBlur(from: 8, to: 0, duration: 0.18, timing: .easeOut)
-            squish = Squish(start: layerTime, cardHeight: cardHeight)
+            addBlur(from: 8, to: 0, duration: 0.1, timing: .linear)
+            squishStart = layerTime
             addSquish(elapsed: 0)
         }
         CATransaction.commit()
@@ -101,21 +110,15 @@ final class CardShell: NSView {
 
     private var layerTime: CFTimeInterval { layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime() }
 
-    private var cardHeight: CGFloat { bounds.height - 2 * Self.margin }
-
     /// Adds the squish keyframes from `elapsed` to the end, fitted to the current card size.
     private func addSquish(elapsed: Double) {
-        guard let squish, let layer else { return }
-        let remaining = squish.duration - elapsed
-        guard remaining > 0.01, cardHeight > 0 else { self.squish = nil; return }
-        // Keep the impact the same size in points as on the card it started on, so results
-        // arriving mid-animation don't turn it into a big vertical lurch.
-        let depthScale = squish.cardHeight / cardHeight
+        guard squishStart != nil, let layer else { return }
+        let remaining = Self.squish.settlingTime - elapsed
+        guard remaining > 0.01 else { squishStart = nil; return }
         let frames = max(Int(remaining * 120), 1)
         let animation = CAKeyframeAnimation(keyPath: "transform")
         animation.values = (0...frames).map { i in
-            let t = elapsed + remaining * Double(i) / Double(frames)
-            return NSValue(caTransform3D: scaled(x: squish.x(t), y: squish.y(t, depthScale: depthScale)))
+            NSValue(caTransform3D: scaled(x: Self.squish.value(at: elapsed + remaining * Double(i) / Double(frames))))
         }
         animation.duration = remaining
         add(animation, to: layer) // replaces any previous squish (same key)
@@ -125,39 +128,36 @@ final class CardShell: NSView {
         let oldHeight = frame.height
         super.setFrameSize(newSize)
         // The keyframes bake in the old center; re-fit the rest of the squish to the new size.
-        if newSize.height != oldHeight, let squish {
-            addSquish(elapsed: layerTime - squish.start)
+        if newSize.height != oldHeight, let squishStart {
+            addSquish(elapsed: layerTime - squishStart)
         }
     }
 
-    /// Squishes out horizontally (height untouched) while fading and blurring; `completion` runs
-    /// unless `animateIn` interrupts it.
+    /// Spotlight's exit: a quick fade with a blur, no motion; `completion` runs unless `animateIn` interrupts it.
     func animateOut(completion: @escaping () -> Void) {
         generation += 1
-        squish = nil
+        squishStart = nil
         guard let layer else { completion(); return }
         layer.removeAllAnimations()
-        content.layer?.removeAllAnimations()
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self, current = generation] in
+        removeBlur()
+        let duration = 0.075
+        if !reduceMotion { addBlur(from: 0, to: 8, duration: duration, timing: .easeIn, holding: true) }
+        fadeWindow(to: 0, duration: duration, timing: .easeOut) { [weak self, current = generation] in
             guard let self, self.generation == current else { return }
-            self.layer?.removeAllAnimations()
-            self.content.layer?.removeAllAnimations()
-            self.content.contentFilters = []
+            self.removeBlur()
             completion()
         }
-        let duration = 0.14
-        add(fade(from: 1, to: 0, duration: duration, timing: .easeIn), to: layer, holding: true)
-        if !reduceMotion {
-            addBlur(from: 0, to: 8, duration: duration, timing: .easeIn, holding: true)
-            let squish = CABasicAnimation(keyPath: "transform")
-            squish.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
-            squish.toValue = NSValue(caTransform3D: scaled(x: 1.1, y: 1))
-            squish.duration = duration
-            squish.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            add(squish, to: layer, holding: true)
-        }
-        CATransaction.commit()
+    }
+
+    private func fadeWindow(to alpha: CGFloat, duration: Double, timing: CAMediaTimingFunctionName,
+                            completion: (() -> Void)? = nil) {
+        guard let window else { completion?(); return }
+        if alpha > 0 { window.alphaValue = 0 }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: timing)
+            window.animator().alphaValue = alpha
+        }, completionHandler: completion)
     }
 
     private func add(_ animation: CAAnimation, to layer: CALayer, holding: Bool = false) {
@@ -168,52 +168,45 @@ final class CardShell: NSView {
         layer.add(animation, forKey: (animation as? CAPropertyAnimation)?.keyPath)
     }
 
-    private func fade(from: Float, to: Float, duration: Double, timing: CAMediaTimingFunctionName) -> CAAnimation {
-        let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = from
-        a.toValue = to
-        a.duration = duration
-        a.timingFunction = CAMediaTimingFunction(name: timing)
-        return a
-    }
-
+    /// Blurs the content's views one by one: a filter on a view renders its subtree as one group, which cuts
+    /// plus-lighter text and the selection plate off from the glass (they turn flat grey) until it comes off.
+    /// So views holding plus-lighter layers are split down to those layers, which take the blur themselves.
     private func addBlur(from: CGFloat, to: CGFloat, duration: Double, timing: CAMediaTimingFunctionName,
                          holding: Bool = false) {
-        content.wantsLayer = true
-        content.layerUsesCoreImageFilters = true
-        let filter = CIFilter(name: "CIGaussianBlur")!
-        filter.name = "blur"
-        filter.setValue(to, forKey: kCIInputRadiusKey)
-        content.contentFilters = [filter]
-        guard let layer = content.layer else { return }
-        let a = CABasicAnimation(keyPath: "filters.blur.inputRadius")
-        a.fromValue = from
-        a.toValue = to
-        a.duration = duration
-        a.timingFunction = CAMediaTimingFunction(name: timing)
-        add(a, to: layer, holding: holding)
-    }
-}
-
-/// Entrance motion: the width springs in from 112%, dipping just under 100% before settling; the
-/// height is untouched until the width first lands, then dips and springs back past 100%.
-private struct Squish {
-    let start: CFTimeInterval
-    let cardHeight: CGFloat
-
-    private let width = Spring(from: 1.12, stiffness: 360, damping: 18.6) // ζ ≈ 0.49
-    private let impactStart = 0.11, impactDepth = 0.05, impactDecay = 8.6, impactFrequency = 28.6
-
-    var duration: Double {
-        max(width.settlingTime, impactStart + log(impactDepth / 0.001) / impactDecay)
+        for view in blurTargets(content.subviews) {
+            view.wantsLayer = true
+            view.layerUsesCoreImageFilters = true
+            let filter = CIFilter(name: "CIGaussianBlur")!
+            filter.name = "blur"
+            filter.setValue(to, forKey: kCIInputRadiusKey)
+            view.contentFilters = [filter]
+            blurred.append(view)
+            guard let layer = view.layer else { continue }
+            let a = CABasicAnimation(keyPath: "filters.blur.inputRadius")
+            a.fromValue = from
+            a.toValue = to
+            a.duration = duration
+            a.timingFunction = CAMediaTimingFunction(name: timing)
+            add(a, to: layer, holding: holding)
+        }
     }
 
-    func x(_ t: Double) -> Double { width.value(at: t) }
+    private func blurTargets(_ views: [NSView]) -> [NSView] {
+        views.filter { !$0.isHidden }.flatMap { view in
+            view.layer?.compositingFilter == nil && hasBlended(view) ? blurTargets(view.subviews) : [view]
+        }
+    }
 
-    func y(_ t: Double, depthScale: Double) -> Double {
-        guard t > impactStart else { return 1 }
-        let dt = t - impactStart
-        return 1 - impactDepth * depthScale * exp(-impactDecay * dt) * sin(impactFrequency * dt)
+    private func hasBlended(_ view: NSView) -> Bool {
+        view.subviews.contains { !$0.isHidden && ($0.layer?.compositingFilter != nil || hasBlended($0)) }
+    }
+
+    private func removeBlur() {
+        for view in blurred {
+            view.layer?.removeAnimation(forKey: "filters.blur.inputRadius")
+            view.contentFilters = []
+        }
+        blurred = []
     }
 }
 

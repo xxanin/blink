@@ -6,27 +6,32 @@ import Carbon.HIToolbox
 enum Settings {
     private static let d = UserDefaults.standard
 
+    private static let defaults: [String: Any] = [
+        "hotkeyKeyCode": kVK_Space,
+        "hotkeyModifiers": optionKey,
+        "hotkeyKeyLabel": "Space",
+        "defaultCurrency": Locale.current.currency?.identifier ?? "USD",
+        "aiModel": "gemma4-12b",
+        "llamaHost": "http://127.0.0.1:8080",
+        "aiBackend": AI.Kind.local.rawValue,
+        "googleModel": Gemini.models[0],
+        "searchEngine": SearchEngine.presets[0].template,
+        "useSelection": true,
+    ]
+
     static func registerDefaults() {
-        migrateFromOllama()
-        d.register(defaults: [
-            "hotkeyKeyCode": kVK_Space,
-            "hotkeyModifiers": optionKey,
-            "hotkeyKeyLabel": "Space",
-            "defaultCurrency": Locale.current.currency?.identifier ?? "USD",
-            "aiModel": "gemma4-12b",
-            "llamaHost": "http://127.0.0.1:8080",
-            "aiBackend": AI.Kind.local.rawValue,
-            "googleModel": Gemini.models[0],
-            "searchEngine": SearchEngine.presets[0].template,
-            "useSelection": true,
-        ])
+        d.register(defaults: defaults)
+    }
+
+    private static func string(_ key: String) -> String {
+        d.string(forKey: key) ?? defaults[key] as? String ?? ""
     }
 
     static var hotkey: KeyCombo {
         get {
             KeyCombo(keyCode: UInt32(d.integer(forKey: "hotkeyKeyCode")),
                      modifiers: UInt32(d.integer(forKey: "hotkeyModifiers")),
-                     keyLabel: d.string(forKey: "hotkeyKeyLabel") ?? "?")
+                     keyLabel: string("hotkeyKeyLabel"))
         }
         set {
             d.set(Int(newValue.keyCode), forKey: "hotkeyKeyCode")
@@ -36,25 +41,16 @@ enum Settings {
     }
 
     static var defaultCurrency: String {
-        get { d.string(forKey: "defaultCurrency") ?? "USD" }
+        get { string("defaultCurrency") }
         set { d.set(newValue, forKey: "defaultCurrency") }
     }
 
     static var aiModel: String {
-        get { d.string(forKey: "aiModel") ?? "gemma4-12b" }
+        get { string("aiModel") }
         set { d.set(newValue, forKey: "aiModel") }
     }
 
-    static var llamaHost: String { d.string(forKey: "llamaHost") ?? "http://127.0.0.1:8080" }
-
-    /// Ollama → llama.cpp: model tags become llama-server preset names (`gemma4:12b` → `gemma4-12b`),
-    /// and the old Ollama host is dropped.
-    private static func migrateFromOllama() {
-        if let model = d.string(forKey: "aiModel"), model.contains(":") {
-            d.set(model.replacingOccurrences(of: ":", with: "-"), forKey: "aiModel")
-        }
-        d.removeObject(forKey: "ollamaHost")
-    }
+    static var llamaHost: String { string("llamaHost") }
 
     static var aiBackend: AI.Kind {
         get { d.string(forKey: "aiBackend").flatMap(AI.Kind.init) ?? .local }
@@ -62,13 +58,13 @@ enum Settings {
     }
 
     static var googleModel: String {
-        get { d.string(forKey: "googleModel") ?? Gemini.models[0] }
+        get { string("googleModel") }
         set { d.set(newValue, forKey: "googleModel") }
     }
 
     /// Web search for ⇧↩ on answers and the "Search …" row: a URL template with `%s` for the query.
     static var searchEngine: SearchEngine {
-        get { SearchEngine.forTemplate(d.string(forKey: "searchEngine") ?? SearchEngine.presets[0].template) }
+        get { SearchEngine.forTemplate(string("searchEngine")) }
         set { d.set(newValue.template, forKey: "searchEngine") }
     }
 
@@ -100,9 +96,12 @@ enum Settings {
         }
     }
 
-    static var launchCounts: [String: Int] {
-        get { d.dictionary(forKey: "launchCounts") as? [String: Int] ?? [:] }
-        set { d.set(newValue, forKey: "launchCounts") }
+    /// How often each app, file or script (by path) was opened from Blink. Read on every keystroke, so kept in memory.
+    private(set) static var launchCounts: [String: Int] = d.dictionary(forKey: "launchCounts") as? [String: Int] ?? [:]
+
+    static func recordLaunch(_ path: String) {
+        launchCounts[path, default: 0] += 1
+        d.set(launchCounts, forKey: "launchCounts")
     }
 
     static var didOnboard: Bool {

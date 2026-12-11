@@ -25,9 +25,15 @@ Press ⌥Space (change it in Settings) and type:
 | `100 usd to eur`, `€50` | currency |
 | `5 km to mi`, `180cm in ft` | units |
 | `tokyo time`, `3pm london` | time zones |
+| `next friday`, `days until christmas`, `in 3 weeks` | dates |
+| `github.com/x`, `localhost:3000` | open the address |
 | `wifi`, `lock`, `dark mode` | System Settings panes and system commands |
 | `k chrome` | kill a process |
 | `f invoice` | find files and folders |
+| `port 3000`, `port node` | what listens on a port; ↩ kills it |
+| `define serendipity` | dictionary senses; ↩ reads the full entry, ⇧↩ opens Dictionary |
+| `color` | pick a color from the screen, copied as hex |
+| `ocr` | read the text in a copied screenshot (⌃⇧⌘4), on device |
 | `? flush dns cache` | ask the AI |
 | `fix`, `shorter`, `translate de` | rewrite the selected or copied text |
 

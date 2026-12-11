@@ -7,7 +7,8 @@ final class SystemProvider: Provider {
         let title: String
         let subtitle: String
         let keywords: [String]
-        let icon: NSImage
+        /// Drawn per result (from the icon cache) so it follows light/dark changes.
+        let icon: () -> NSImage
         let hint: String
         let scoreFactor: Double
         let run: () -> Void
@@ -15,11 +16,11 @@ final class SystemProvider: Provider {
 
     private lazy var entries: [Entry] = Self.panes.map { p in
         Entry(title: p.title, subtitle: p.anchor == nil ? "System Settings" : "Privacy & Security",
-              keywords: p.keywords, icon: Self.icon(for: p), hint: "Open", scoreFactor: 0.85,
+              keywords: p.keywords, icon: { Self.icon(for: p) }, hint: "Open", scoreFactor: 0.85,
               run: { Self.openPane(p.id, anchor: p.anchor) })
     } + Self.commands.map { c in
         Entry(title: c.title, subtitle: "System", keywords: c.keywords,
-              icon: Icons.tile(c.symbol, c.color), hint: c.hint, scoreFactor: 0.9, run: c.run)
+              icon: { Icons.tile(c.symbol, c.color) }, hint: c.hint, scoreFactor: 0.9, run: c.run)
     }
 
     func results(for query: String) -> [ResultItem] {
@@ -28,7 +29,7 @@ final class SystemProvider: Provider {
             let scores = ([e.title] + e.keywords).compactMap { FuzzyMatcher.score(query, $0) }
             // Drop weak scattered matches ("saf" → "diSplAy oFf") — this list is long and noisy.
             guard let best = scores.max(), best >= 200 else { return nil }
-            return ResultItem(title: e.title, subtitle: e.subtitle, icon: .image(e.icon), actionHint: e.hint,
+            return ResultItem(title: e.title, subtitle: e.subtitle, icon: .image(e.icon()), actionHint: e.hint,
                               score: best * e.scoreFactor, id: e.title, perform: { _ in
                                   // Run after the panel is gone (matters for lock/sleep/screen saver).
                                   DispatchQueue.main.async(execute: e.run)
@@ -50,7 +51,8 @@ final class SystemProvider: Provider {
 
     private static func openPane(_ id: String, anchor: String?) {
         let url = "x-apple.systempreferences:\(id)" + (anchor.map { "?\($0)" } ?? "")
-        if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+        // The async variant: plain open(_:) blocks the main thread on LaunchServices for ~130 ms, freezing the exit fade.
+        if let u = URL(string: url) { NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration()) { _, _ in } }
     }
 
     private static let privacy = "com.apple.settings.PrivacySecurity.extension"

@@ -7,6 +7,7 @@ final class LauncherController: NSObject {
 
     private let field = SearchField()
     private let modeIcon = NSImageView()
+    private var modeSymbol = ""
     private let chipView = ChipView()
     private var fieldAfterIcon: NSLayoutConstraint!
     private var fieldAfterChip: NSLayoutConstraint!
@@ -14,7 +15,7 @@ final class LauncherController: NSObject {
     private var chip: QueryPrefix?
     /// What was typed for the chip ("k" for kill), restored when ⌫ removes it.
     private var chipTrigger = ""
-    private let divider = NSBox()
+    private let divider = GlassPlate()
     private let scroll = NSScrollView()
     private let table = NSTableView()
     private var items: [ResultItem] = []
@@ -25,6 +26,8 @@ final class LauncherController: NSObject {
     // Answer mode: a model reply is shown instead of the result list.
     private var answering: AIRequest?
     private var answerTask: Task<Void, Never>?
+    /// The answer view shows a Document (dictionary entry, OCR text) rather than a model reply.
+    private var document: Document?
     private var answerDone = false
     private var resizePending = false
     /// ↑ in an empty field: browse earlier "?" answers.
@@ -40,24 +43,33 @@ final class LauncherController: NSObject {
     private let apps = AppProvider()
     private let processes = ProcessProvider()
     private let files = FileProvider()
+    private let ports = PortProvider()
+    private let define = DefineProvider()
     private let calculator = CalculatorProvider()
     private let currency = CurrencyProvider()
     private let units = UnitProvider()
     private let timeZones = TimeZoneProvider()
+    private let dates = DateProvider()
+    private let webAddress = WebAddressProvider()
+    private let ocr = OCRProvider()
     private let system = SystemProvider()
     let commands = CommandProvider()
     let ai = AIProvider()
     private let scripts = ScriptProvider()
-    private var providers: [Provider] {
-        [ai, calculator, currency, units, timeZones, apps, scripts, system, commands, processes]
+    /// What a plain query searches; `kill`, `f`, `port` and `define` go to their own provider.
+    private var searchProviders: [Provider] {
+        [ai, calculator, currency, units, timeZones, dates, webAddress, ocr, apps, scripts, system, commands]
     }
+    private var providers: [Provider] { searchProviders + [processes, ports, define] }
 
-    private static let width: CGFloat = 680
-    private static let searchHeight: CGFloat = 58
+    // Spotlight's bar. Blink's own shape, to switch back: width 680, height 58, corner radius 24.
+    private static let width: CGFloat = 640
+    private static let searchHeight: CGFloat = 57
+    private static let cornerRadius: CGFloat = 28
     private static let rowHeight: CGFloat = 58
     private static let fieldFont = NSFont.systemFont(ofSize: 26, weight: .regular)
     private static let maxVisibleRows = 8
-    private static let listPadding: CGFloat = 6
+    private static let listPadding: CGFloat = 9.5
     private var anchor = NSPoint.zero // top-left of the panel on screen
 
     var onOpenSettings: () -> Void = {} {
@@ -106,6 +118,7 @@ final class LauncherController: NSObject {
         shell.animateIn()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        blendFieldEditor()
         InputSource.switchForPanel()
     }
 
@@ -157,10 +170,13 @@ final class LauncherController: NSObject {
                 .map { Self.boosted($0, for: query) }
                 .sorted { $0.score > $1.score }
             if items.count > 40 { items.removeLast(items.count - 40) }
+        } else if chip == .port {
+            items = ports.results(for: field.stringValue)
+        } else if chip == .define {
+            items = define.results(for: field.stringValue)
         } else {
             let q = query.trimmingCharacters(in: .whitespaces)
-            let sources: [Provider] = [ai, calculator, currency, units, timeZones, apps, scripts, system, commands]
-            items = sources
+            items = searchProviders
                 .flatMap { $0.results(for: q) }
                 .map { Self.boosted($0, for: q) }
                 .sorted { $0.score > $1.score }
@@ -172,9 +188,7 @@ final class LauncherController: NSObject {
             // "?…" or an exact transform keyword: start loading the model while the user types.
             if AIProvider.wantsModel(q) { AI.backend.warmUp() }
         }
-        setMode(menu != nil ? .menu : running != nil ? .running : historyMode ? .history
-                : chip == .ask ? .ask : chip == .instruct ? .instruct : chip == .files ? .files
-                : killQuery != nil ? .kill : .search)
+        setMode(currentMode(kill: killQuery != nil))
 
         table.reloadData()
         if !items.isEmpty {
@@ -183,6 +197,20 @@ final class LauncherController: NSObject {
             table.scrollRowToVisible(row)
         }
         resize()
+    }
+
+    private func currentMode(kill: Bool) -> Mode {
+        if menu != nil { return .menu }
+        if running != nil { return .running }
+        if historyMode { return .history }
+        switch chip {
+        case .ask: return .ask
+        case .instruct: return .instruct
+        case .files: return .files
+        case .port: return .port
+        case .define: return .define
+        case .kill, nil: return kill ? .kill : .search
+        }
     }
 
     /// What you picked for this query before ranks higher (PickHistory).
@@ -224,6 +252,8 @@ final class LauncherController: NSObject {
             showStoredAnswer(entry)
         case .script(let script):
             run(script)
+        case .document(let doc):
+            showDocument(doc)
         }
     }
 
@@ -282,7 +312,7 @@ final class LauncherController: NSObject {
             // A fence keeps columns aligned (monospaced) and makes ↩ copy just the output.
             if !body.isEmpty { self.showAnswerText("```text\n" + body + "\n```") }
             if status == 0 {
-                self.finishAnswer(.success(AIStats(seconds: 0, tokens: 0)), model: script.fileName, request: request,
+                self.finishAnswer(.success(()), model: script.fileName, request: request,
                                   start: start, record: false)
             } else {
                 self.answerView.fail("\(script.fileName) exited with status \(status)")
@@ -324,17 +354,22 @@ final class LauncherController: NSObject {
         return .refresh
     }
 
-    /// Options in their original order; typing ranks them by match like dmenu's fuzzy patches.
+    /// Options in their original order; typing filters them like dmenu -i: every word must appear,
+    /// exact lines first, then prefix matches, then the rest. Text after a tab is searched but not shown.
     private func menuItems(_ options: [String], matching query: String) -> [ResultItem] {
         let icon = running.map { ScriptProvider.icon($0.script) } ?? Icons.tile("list.bullet", .systemGray)
+        let q = query.lowercased()
+        let words = q.split(separator: " ")
         let matches = options.enumerated().compactMap { i, option -> (index: Int, score: Double, option: String)? in
-            if query.isEmpty { return (i, 0, option) }
-            return FuzzyMatcher.score(query, option).map { (i, $0, option) }
+            let o = option.lowercased()
+            guard words.allSatisfy({ o.contains($0) }) else { return nil }
+            let shown = o.prefix { $0 != "\t" }
+            return (i, q.isEmpty ? 0 : shown == q ? 2 : shown.hasPrefix(q) ? 1 : 0, option)
         }
         return matches
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
             .map { match in
-                ResultItem(title: match.option, subtitle: nil, icon: .image(icon), actionHint: "Select",
+                ResultItem(title: String(match.option.prefix { $0 != "\t" }), subtitle: nil, icon: .image(icon), actionHint: "Select",
                            score: match.score, perform: { [weak self] _ in self?.chooseMenu(match.option) ?? .hide })
             }
     }
@@ -343,18 +378,23 @@ final class LauncherController: NSObject {
 
     private func historyItems(matching query: String) -> [ResultItem] {
         let icon = Icons.tile("clock.arrow.circlepath", .systemGray)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return AnswerHistory.shared.entries.compactMap { entry in
+        let entries = AnswerHistory.shared.entries.compactMap { entry -> ResultItem? in
             let score = query.isEmpty ? 1 : FuzzyMatcher.score(query, entry.question)
             guard let score else { return nil }
             let firstLine = AnswerText.copyText(entry.answer).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return ResultItem(title: entry.question,
-                              subtitle: formatter.localizedString(for: entry.date, relativeTo: Date()) + " · " + firstLine,
+                              subtitle: Self.relativeDate.localizedString(for: entry.date, relativeTo: Date()) + " · " + firstLine,
                               icon: .image(icon), actionHint: "Show", score: score,
                               perform: { _ in .showAnswer(entry) })
-        }.sorted { query.isEmpty ? false : $0.score > $1.score }
+        }
+        return query.isEmpty ? entries : entries.sorted { $0.score > $1.score }
     }
+
+    private static let relativeDate: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
 
     /// Reopens an earlier answer as if it had just finished — copy, follow up and ⇧↩ all work.
     private func showStoredAnswer(_ entry: AnswerHistory.Entry) {
@@ -366,15 +406,41 @@ final class LauncherController: NSObject {
         answerDone = true
         answerView.start(request, model: entry.model)
         answerView.append(entry.answer)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        let age = Date().timeIntervalSince(entry.date) < 60 ? "just now" : formatter.localizedString(for: entry.date, relativeTo: Date())
-        answerView.finish(model: entry.model, stats: AIStats(seconds: entry.seconds, tokens: 0), request: request,
+        let age = Date().timeIntervalSince(entry.date) < 60 ? "just now"
+            : Self.relativeDate.localizedString(for: entry.date, relativeTo: Date())
+        answerView.finish(model: entry.model, seconds: entry.seconds, request: request,
                           sources: entry.sources, note: "from history, " + age)
         setAnswerVisible(true)
     }
 
     // MARK: - Answer mode
+
+    private func showDocument(_ doc: Document) {
+        answerTask?.cancel()
+        let request = AIRequest(title: doc.title, icon: doc.icon, system: "", prompt: "", maxTokens: 0,
+                                rawCopy: true, question: nil, allowsFollowUp: false)
+        answering = request
+        answerDone = false
+        document = doc
+        answerView.start(request, model: "")
+        answerView.setStatus(doc.loading)
+        setAnswerVisible(true)
+        if let slow = doc.slowLoading {
+            let request = answering
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !self.answerDone, self.answering?.title == request?.title else { return }
+                self.answerView.setStatus(slow)
+            }
+        }
+        answerTask = Task { @MainActor [weak self] in
+            let content = await doc.load()
+            guard let self, !Task.isCancelled, self.answering != nil else { return }
+            self.answerDone = true
+            self.answerView.showDocument(content.body, text: content.copy, status: content.status,
+                                         hint: content.copy.isEmpty ? "⎋ Back" : doc.hint)
+            self.resize()
+        }
+    }
 
     private func startAnswer(_ request: AIRequest) {
         answerTask?.cancel()
@@ -413,17 +479,17 @@ final class LauncherController: NSObject {
     }
 
     /// - Parameter record: keep "?" answers in the history (not Blink's own "search the web" notes).
-    private func finishAnswer(_ result: Result<AIStats, Error>, model: String, request: AIRequest,
+    private func finishAnswer(_ result: Result<Void, Error>, model: String, request: AIRequest,
                               start: Date, sources: [String] = [], record: Bool = true) {
         switch result {
-        case .success(let stats):
+        case .success:
             answerDone = true
-            let total = AIStats(seconds: Date().timeIntervalSince(start), tokens: stats.tokens)
-            answerView.finish(model: model, stats: total, request: request, sources: sources)
+            let seconds = Date().timeIntervalSince(start)
+            answerView.finish(model: model, seconds: seconds, request: request, sources: sources)
             let answer = answerView.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if record, request.question != nil, !answer.isEmpty {
                 AnswerHistory.shared.add(.init(question: request.historyTitle, answer: answer, model: model,
-                                               seconds: total.seconds, sources: sources, date: Date()))
+                                               seconds: seconds, sources: sources, date: Date()))
             }
         case .failure(let error):
             answerView.fail(error.localizedDescription)
@@ -439,7 +505,7 @@ final class LauncherController: NSObject {
         let done: (String) -> Void = { [weak self] message in
             guard let self else { return }
             self.showAnswerText(message)
-            self.finishAnswer(.success(AIStats(seconds: 0, tokens: 0)), model: backend.model, request: request,
+            self.finishAnswer(.success(()), model: backend.model, request: request,
                               start: start, record: false)
         }
         let engine = Settings.searchEngine.name
@@ -478,7 +544,10 @@ final class LauncherController: NSObject {
     // MARK: - Follow-up
 
     private func enterFollowUp() {
-        guard let request = answering, answerDone, !answerView.text.isEmpty else { NSSound.beep(); return }
+        guard let request = answering, request.allowsFollowUp, answerDone, !answerView.text.isEmpty else {
+            NSSound.beep()
+            return
+        }
         followUp = (request, answerView.text, query)
         setQuery("")
         setMode(.followUp)
@@ -511,6 +580,7 @@ final class LauncherController: NSObject {
         answerTask?.cancel()
         answerTask = nil
         answering = nil
+        document = nil
         setAnswerVisible(false)
         if panel.firstResponder !== field.currentEditor() { focusField() }
     }
@@ -564,10 +634,16 @@ final class LauncherController: NSObject {
         if prefix != nil, panel.isVisible { chipView.animateIn() }
     }
 
+    /// The field editor draws the placeholder and text; blended into the glass like the icon.
+    private func blendFieldEditor() {
+        field.currentEditor()?.layer?.compositingFilter = "plusL"
+    }
+
     /// Focus the search field with the caret at the end (makeFirstResponder alone selects all,
     /// and the next keystroke would replace the whole query).
     private func focusField() {
         panel.makeFirstResponder(field)
+        blendFieldEditor()
         field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
     }
 
@@ -642,6 +718,28 @@ final class LauncherController: NSObject {
         return snapshotCurrentPNG()
     }
 
+    func snapshotOutputPNG(_ output: String) -> Data? {
+        anchor = NSPoint(x: 0, y: 1400)
+        let request = AIRequest(title: "Work period", icon: AIProvider.askIcon, system: "", prompt: "",
+                                maxTokens: 0, rawCopy: false, question: nil, allowsFollowUp: false)
+        answering = request
+        answerDone = true
+        answerView.start(request, model: "work-period")
+        answerView.append("```text\n" + output + "\n```")
+        answerView.finish(model: "work-period", seconds: 0.1, request: request)
+        setAnswerVisible(true)
+        return snapshotCurrentPNG()
+    }
+
+    /// Debug: a Document once it has loaded — used by --selftest.
+    func snapshotDocumentPNG(_ doc: Document) -> Data? {
+        anchor = NSPoint(x: 0, y: 1400)
+        showDocument(doc)
+        let deadline = Date().addingTimeInterval(10)
+        while !answerDone, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return snapshotCurrentPNG()
+    }
+
     /// Debug: run the first result (e.g. an AI request) — used by --selftest.
     func debugActivateFirst() { activate(row: 0, alternate: false) }
     var debugAnswerFinished: Bool { answering == nil || answerDone || answerTask == nil || answerView.isFailed }
@@ -686,13 +784,13 @@ final class LauncherController: NSObject {
             // Grow down to near the bottom of the screen before the answer starts scrolling.
             let bottom = (panel.screen ?? NSScreen.main)?.visibleFrame.minY ?? 0
             let room = anchor.y - bottom - 24 - Self.searchHeight - 1
-            let height = Self.searchHeight + 1 + answerView.preferredHeight(panelWidth: Self.width, maxHeight: room)
+            let height = Self.searchHeight + answerView.preferredHeight(panelWidth: Self.width, maxHeight: room)
             divider.isHidden = false
             setCardFrame(height: height)
             return
         }
         let rows = min(items.count, Self.maxVisibleRows)
-        let listHeight = rows == 0 ? 0 : 1 + Self.listPadding * 2 + CGFloat(rows) * Self.rowHeight
+        let listHeight = rows == 0 ? 0 : Self.listPadding * 2 + CGFloat(rows) * Self.rowHeight
         let height = Self.searchHeight + listHeight
         divider.isHidden = rows == 0
         scroll.isHidden = rows == 0
@@ -705,7 +803,7 @@ final class LauncherController: NSObject {
         panel.setFrame(card.insetBy(dx: -CardShell.margin, dy: -CardShell.margin), display: true)
     }
 
-    private enum Mode { case search, kill, history, followUp, menu, running, ask, instruct, files }
+    private enum Mode { case search, kill, history, followUp, menu, running, ask, instruct, files, port, define }
 
     private func setMode(_ mode: Mode) {
         let (symbol, tint, placeholder): (String, NSColor, String) = switch mode {
@@ -717,26 +815,16 @@ final class LauncherController: NSObject {
         case .menu: ("list.bullet", .secondaryLabelColor, menu.map { $0.prompt.isEmpty ? "Choose…" : $0.prompt } ?? "Choose…")
         case .ask: ("sparkles", AIProvider.tint.readable, "Ask anything…")
         case .files: ("folder", NSColor.systemBlue.readable, "Folders and files…")
+        case .port: ("network", NSColor.systemTeal.readable, "Port number or process…")
+        case .define: ("character.book.closed", NSColor.systemBrown.readable, "Word to define…")
         case .instruct: ("wand.and.stars", AIProvider.tint.readable, "What should happen to the text?")
         case .running: ("hourglass", .secondaryLabelColor, "Running \(running?.script.title ?? "script")…")
         }
-        if field.placeholderAttributedString?.string != placeholder {
-            let attr = NSAttributedString(string: placeholder, attributes: [
-                .font: Self.fieldFont, .foregroundColor: NSColor.secondaryLabelColor,
-            ])
-            field.placeholderAttributedString = attr
-            // The field editor keeps its own copy and misses changes made while there's text in it
-            // (⌫ out of a chip leaves "kill"), so it would show the old one once the text is erased.
-            if let editor = field.currentEditor() as? NSTextView,
-               editor.responds(to: Selector(("setPlaceholderAttributedString:"))) {
-                editor.setValue(attr, forKey: "placeholderAttributedString")
-                editor.needsDisplay = true
-            }
-        }
-        guard modeIcon.toolTip != symbol else { return }
-        modeIcon.toolTip = symbol
+        field.placeholder = placeholder
+        guard modeSymbol != symbol else { return }
+        modeSymbol = symbol
         modeIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 21, weight: .medium))
+            .withSymbolConfiguration(.init(pointSize: 24, weight: .regular))
         modeIcon.contentTintColor = tint
     }
 
@@ -752,8 +840,6 @@ final class LauncherController: NSObject {
         field.cell?.isScrollable = true
         field.delegate = self
         setMode(.search)
-
-        divider.boxType = .separator
 
         let column = NSTableColumn(identifier: .init("main"))
         column.resizingMask = .autoresizingMask
@@ -793,17 +879,24 @@ final class LauncherController: NSObject {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
+        // Spotlight blends its icon and text into the glass (plus-lighter), so they take on its brightness and tint.
+        for v in [modeIcon, field] as [NSView] {
+            v.wantsLayer = true
+            v.layer?.compositingFilter = "plusL"
+        }
         NSLayoutConstraint.activate([
-            modeIcon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
-            modeIcon.centerYAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight / 2),
-            modeIcon.widthAnchor.constraint(equalToConstant: 26),
+            modeIcon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+            modeIcon.centerYAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight / 2 - 1),
+            modeIcon.widthAnchor.constraint(equalToConstant: 28),
             chipView.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12),
             chipView.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
             field.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
             field.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
-            divider.topAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight),
-            divider.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            // Spotlight's line: 600 pt wide in the bar's last point.
+            divider.topAnchor.constraint(equalTo: container.topAnchor, constant: Self.searchHeight - 1),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+            divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+            divider.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
             scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -811,7 +904,7 @@ final class LauncherController: NSObject {
             answerView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             answerView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
-        fieldAfterIcon = field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 12)
+        fieldAfterIcon = field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 14) // caret at Spotlight's x 62.5
         fieldAfterChip = field.leadingAnchor.constraint(equalTo: chipView.trailingAnchor, constant: 8)
         fieldAfterIcon.isActive = true
         let answerBottom = answerView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
@@ -824,6 +917,7 @@ final class LauncherController: NSObject {
 
         shell = Self.makeShell(containing: container)
         panel.contentView = shell
+        panel.hasShadow = !shell.drawsShadow
         panel.delegate = self
         panel.keyEquivalentHandler = { [weak self] in self?.handleKeyEquivalent($0) ?? false }
         panel.cancelHandler = { [weak self] in
@@ -835,7 +929,8 @@ final class LauncherController: NSObject {
     /// Liquid Glass on macOS 26+ (see GlassCard), vibrant blur with rounded mask before that.
     private static func makeShell(containing content: NSView) -> CardShell {
         if #available(macOS 26.0, *) {
-            return CardShell(card: GlassCard(content: content, cornerRadius: 24), content: content, radius: 24)
+            return CardShell(card: GlassCard(content: content, cornerRadius: cornerRadius), content: content,
+                             radius: cornerRadius, drawsShadow: false)
         }
         let radius: CGFloat = 16
         let effect = NSVisualEffectView()
@@ -954,7 +1049,15 @@ extension LauncherController: NSTextFieldDelegate {
     private func handleAnswerCommand(_ sel: Selector) -> Bool {
         switch sel {
         case #selector(NSResponder.insertNewline(_:)):
-            if followUp != nil { sendFollowUp() } else if Self.shiftHeld && searchWeb() {} else { useAnswer(copyOnly: Self.shiftHeld) }
+            if followUp != nil {
+                sendFollowUp()
+            } else if Self.shiftHeld, let alternate = document?.alternate {
+                alternate()
+                hide()
+            } else if Self.shiftHeld && searchWeb() {
+            } else {
+                useAnswer(copyOnly: Self.shiftHeld)
+            }
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): // ⌥↩: plain ↩
             if followUp != nil { sendFollowUp() } else { useAnswer(copyOnly: false) }
         case #selector(NSResponder.cancelOperation(_:)):
@@ -1008,11 +1111,46 @@ extension LauncherController: NSWindowDelegate {
     }
 }
 
-/// Search field with a caret in the text color (white in dark mode) instead of the accent color.
+/// Search field with a caret in the text color (white in dark mode) instead of the accent color, and its
+/// placeholder as a label on top: Spotlight's is added onto the glass, which the field editor's text isn't.
 private final class SearchField: NSTextField {
+    private let placeholderLabel = BlendedLabel()
+
+    var placeholder: String {
+        get { placeholderLabel.stringValue }
+        set { placeholderLabel.stringValue = newValue }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        placeholderLabel.textColor = .secondaryLabelColor // = placeholderTextColor, which a label draws a shade darker
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        addSubview(placeholderLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
     override class var cellClass: AnyClass? {
         get { CaretCell.self }
         set {}
+    }
+
+    override var font: NSFont? {
+        didSet { placeholderLabel.font = font }
+    }
+
+    override var stringValue: String {
+        didSet { placeholderLabel.isHidden = !stringValue.isEmpty }
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        placeholderLabel.isHidden = !stringValue.isEmpty
+    }
+
+    override func layout() {
+        super.layout()
+        placeholderLabel.frame = cell?.titleRect(forBounds: bounds) ?? bounds
     }
 
     private final class CaretCell: NSTextFieldCell {

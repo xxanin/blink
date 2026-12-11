@@ -14,7 +14,7 @@ final class AIProvider: Provider {
     enum Input {
         case selection(Selection)
         case text(String)
-        case image(Data, NSSize)
+        case image(ClipImage)
 
         var text: String? {
             switch self {
@@ -37,7 +37,8 @@ final class AIProvider: Provider {
     func panelDidHide() { selection = nil }
 
     func results(for query: String) -> [ResultItem] {
-        switch AIQuery.parse(query) {
+        let parsed = AIQuery.parse(query)
+        switch parsed {
         case .ask(let question)?:
             return [askItem(question, score: 10_000)]
         case .instruct(let instruction)?:
@@ -47,7 +48,7 @@ final class AIProvider: Provider {
         }
         // Transforms are suggestions mixed into normal results — hide them when the model is unavailable.
         guard backend.status != .unavailable else { return [] }
-        if case .transform(let t)? = AIQuery.parse(query) {
+        if case .transform(let t)? = parsed {
             return [transformItem(t, score: 880)]
         }
         guard query.count >= 2 else { return [] }
@@ -76,7 +77,7 @@ final class AIProvider: Provider {
     /// The AI features' color: tiles, the mode icon and the chip. Deep and muted so white glyphs stay crisp
     /// on the tiles; text and icons use its `readable` variant.
     static let tint = NSColor(srgbRed: 0.09, green: 0.48, blue: 0.56, alpha: 1)
-    static let askIcon = Icons.tile("sparkles", tint)
+    static var askIcon: NSImage { Icons.tile("sparkles", tint) }
 
     private func askItem(_ question: String, score: Double) -> ResultItem {
         guard !question.isEmpty else {
@@ -100,14 +101,14 @@ final class AIProvider: Provider {
         switch input {
         case nil:
             return fail("Select or copy some text first")
-        case .image(let jpeg, _)?:
+        case .image(let clip)?:
             guard let instruction = t.imageInstruction(fallbackLanguage: Self.systemLanguage) else {
                 return fail("Works on text — the clipboard has an image")
             }
             let request = AIRequest(title: t.title, icon: icon, system: Transform.imageSystemPrompt,
-                                    prompt: instruction, image: jpeg, maxTokens: 1024, rawCopy: false, question: nil)
+                                    prompt: instruction, maxTokens: 1024, rawCopy: false, question: nil)
             return ResultItem(title: t.title, subtitle: preview, icon: .image(icon), actionHint: "Run",
-                              score: score, perform: { _ in .ai(request) })
+                              score: score, perform: { _ in Self.withImage(request, clip) })
         case let input?:
             let text = input.text ?? ""
             if text.count > Self.maxClipboardChars {
@@ -133,18 +134,17 @@ final class AIProvider: Provider {
             return ResultItem(title: "Apply Instruction…", subtitle: subtitle, icon: .image(icon),
                               actionHint: "Instruct", score: 10_000, perform: { _ in .setQuery("> ") })
         }
-        let request: AIRequest
-        switch input {
-        case .image(let jpeg, _):
-            request = AIRequest(title: instruction, icon: icon, system: Transform.imageSystemPrompt,
-                                prompt: instruction, image: jpeg, maxTokens: 1024, rawCopy: false, question: nil)
-        default:
-            let text = input.text ?? ""
-            request = AIRequest(title: instruction, icon: icon, system: Transform.systemPrompt,
+        if case .image(let clip) = input {
+            let request = AIRequest(title: instruction, icon: icon, system: Transform.imageSystemPrompt,
+                                    prompt: instruction, maxTokens: 1024, rawCopy: false, question: nil)
+            return ResultItem(title: instruction, subtitle: preview, icon: .image(icon), actionHint: "Run",
+                              score: 10_000, perform: { _ in Self.withImage(request, clip) })
+        }
+        let text = input.text ?? ""
+        let request = AIRequest(title: instruction, icon: icon, system: Transform.systemPrompt,
                                 prompt: "\(instruction)\n\nText:\n\(text)",
                                 maxTokens: min(2048, text.count / 2 + 512), rawCopy: true, question: nil,
                                 replaces: Self.replaceable(input))
-        }
         return ResultItem(title: instruction, subtitle: preview, icon: .image(icon), actionHint: "Run",
                           score: 10_000, perform: { _ in .ai(request) })
     }
@@ -157,11 +157,18 @@ final class AIProvider: Provider {
             : "\(base.prompt)\n\nYour result:\n\(answer)\n\nRevise your result: \(text)"
         return AIRequest(title: text, icon: base.icon, system: base.system, prompt: prompt, image: base.image,
                          maxTokens: base.maxTokens, rawCopy: base.rawCopy, question: isQuestion ? text : nil,
-                         replaces: base.replaces, diffBase: base.diffBase, isFollowUp: true,
-                         thread: base.historyTitle)
+                         replaces: base.replaces, diffBase: base.diffBase, thread: base.historyTitle)
     }
 
     // MARK: - Helpers
+
+    /// The JPEG is made on ↩, not while typing: encoding a screenshot takes a noticeable moment.
+    private static func withImage(_ request: AIRequest, _ clip: ClipImage) -> ResultItem.Outcome {
+        guard let jpeg = clip.jpeg else { NSSound.beep(); return .refresh }
+        var request = request
+        request.image = jpeg
+        return .ai(request)
+    }
 
     private static func replaceable(_ input: Input) -> Selection? {
         if case .selection(let s) = input, s.editable { return s }
@@ -178,9 +185,9 @@ final class AIProvider: Provider {
         let text = clipboardText()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !text.isEmpty {
             entry = (count, .text(text), "Clipboard: " + Self.preview(text))
-        } else if let image = clipboardImage(), let jpeg = Self.jpeg(image) {
+        } else if let image = clipboardImage(), image.isValid {
             let size = image.size
-            entry = (count, .image(jpeg, size), "Clipboard: image \(Int(size.width))×\(Int(size.height))")
+            entry = (count, .image(ClipImage(image)), "Clipboard: image \(Int(size.width))×\(Int(size.height))")
         }
         clip = entry
         return (entry.1, entry.2)
@@ -189,7 +196,7 @@ final class AIProvider: Provider {
     static func debugJPEG(_ image: NSImage) -> Data? { jpeg(image) }
 
     /// Screenshots are big; ~1500 px on the long side is plenty for reading text and keeps requests small.
-    private static func jpeg(_ image: NSImage, maxSide: CGFloat = 1536) -> Data? {
+    fileprivate static func jpeg(_ image: NSImage, maxSide: CGFloat = 1536) -> Data? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let scale = min(1, maxSide / CGFloat(max(cg.width, cg.height)))
         let w = Int(CGFloat(cg.width) * scale), h = Int(CGFloat(cg.height) * scale)
@@ -276,7 +283,6 @@ struct AIRequest {
     var replaces: Selection? = nil
     /// Original text to show the result's changes against (Fix Grammar).
     var diffBase: String? = nil
-    var isFollowUp = false
     /// ⇥ asks the model a follow-up (off for script output).
     var allowsFollowUp = true
     /// For a follow-up, the exchange it continues (shown in the history).
@@ -285,4 +291,12 @@ struct AIRequest {
     var historyTitle: String { thread.map { "\($0) › \(title)" } ?? title }
     /// The question or transform this follows up on (the last step of `thread`).
     var parentTitle: String? { thread?.components(separatedBy: " › ").last }
+}
+
+/// A copied image, encoded for the model the first time a request needs it.
+final class ClipImage {
+    let image: NSImage
+    lazy var jpeg: Data? = AIProvider.jpeg(image)
+
+    init(_ image: NSImage) { self.image = image }
 }

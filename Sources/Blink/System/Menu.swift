@@ -25,12 +25,12 @@ enum Menu {
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         var addr = address()
-        let connected = withUnsafePointer(to: &addr) {
+        let connected = fd >= 0 && withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
-        }
-        guard fd >= 0, connected == 0 else {
+        } == 0
+        guard connected else {
             FileHandle.standardError.write(Data("blink: Blink isn't running\n".utf8))
             exit(2)
         }
@@ -38,7 +38,7 @@ enum Menu {
         request.append(input)
         writeAll(fd, request)
         shutdown(fd, SHUT_WR)
-        let reply = readAll(fd)
+        let reply = readAll(fd) ?? Data()
         close(fd)
         guard !reply.isEmpty else { exit(1) }
         FileHandle.standardOutput.write(reply)
@@ -55,12 +55,14 @@ enum Menu {
         return addr
     }
 
-    static func readAll(_ fd: Int32) -> Data {
+    /// Reads to EOF; nil on error or timeout.
+    static func readAll(_ fd: Int32) -> Data? {
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
         while true {
             let n = read(fd, &buf, buf.count)
-            if n <= 0 { return data }
+            if n == 0 { return data }
+            if n < 0 { if errno == EINTR { continue }; return nil }
             data.append(buf, count: n)
         }
     }
@@ -106,17 +108,23 @@ final class MenuServer {
             // A script killed mid-menu must not take Blink down with SIGPIPE.
             var on: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-            var lines = String(decoding: Menu.readAll(client), as: UTF8.self).components(separatedBy: "\n")
-            let prompt = lines.removeFirst()
-            let options = lines.filter { !$0.isEmpty }
-            DispatchQueue.main.async {
-                guard let self else { close(client); return }
-                var replied = false
-                self.onRequest(prompt, options) { choice in
-                    guard !replied else { return }
-                    replied = true
-                    if let choice { Menu.writeAll(client, Data((choice + "\n").utf8)) }
-                    close(client)
+            // A client that never sends EOF times out instead of blocking later requests.
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let request = Menu.readAll(client) else { close(client); return }
+                var lines = String(decoding: request, as: UTF8.self).components(separatedBy: "\n")
+                let prompt = lines.removeFirst()
+                let options = lines.filter { !$0.isEmpty }
+                DispatchQueue.main.async {
+                    guard let self else { close(client); return }
+                    var replied = false
+                    self.onRequest(prompt, options) { choice in
+                        guard !replied else { return }
+                        replied = true
+                        if let choice { Menu.writeAll(client, Data((choice + "\n").utf8)) }
+                        close(client)
+                    }
                 }
             }
         }

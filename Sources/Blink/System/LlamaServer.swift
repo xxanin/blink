@@ -93,7 +93,7 @@ final class LlamaServer: AIBackend {
 
     func chat(system: String, prompt: String, image: Data?, maxTokens: Int,
               onText: @escaping (String) -> Void,
-              completion: @escaping (Result<AIStats, Error>) -> Void) -> Task<Void, Never> {
+              completion: @escaping (Result<Void, Error>) -> Void) -> Task<Void, Never> {
         var content: Any = prompt
         if let image {
             content = [
@@ -104,54 +104,27 @@ final class LlamaServer: AIBackend {
         let req = jsonRequest("v1/chat/completions", [
             "model": model,
             "stream": true,
-            "stream_options": ["include_usage": true],
             "reasoning_effort": "none",
             "messages": [["role": "system", "content": system], ["role": "user", "content": content]],
             "temperature": 0.3,
             "max_tokens": maxTokens,
         ])
-        let start = Date()
-        return Task { [session, self] in // app-lifetime singleton: strong capture is fine
-            do {
-                let (bytes, resp) = try await session.bytes(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code != 200 {
-                    var body = Data()
-                    for try await b in bytes { body.append(b) }
-                    throw Failure.server(LlamaServer.errorMessage(body) ?? "llama-server returned HTTP \(code).")
-                }
-                await MainActor.run { self.status = .available }
-                var tokens = 0
-                for try await line in bytes.lines {
-                    try Task.checkCancellation()
-                    guard line.hasPrefix("data:") else { continue }
-                    let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if payload == "[DONE]" { break }
-                    guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
-                    else { continue }
-                    if let err = obj["error"] as? [String: Any] {
-                        throw Failure.server(err["message"] as? String ?? "llama-server error")
-                    }
-                    if let choice = (obj["choices"] as? [[String: Any]])?.first,
-                       let delta = choice["delta"] as? [String: Any],
-                       let text = delta["content"] as? String, !text.isEmpty {
-                        await MainActor.run { if !Task.isCancelled { onText(text) } }
-                    }
-                    if let usage = obj["usage"] as? [String: Any] {
-                        tokens = usage["completion_tokens"] as? Int ?? tokens
-                    }
-                }
-                let stats = AIStats(seconds: Date().timeIntervalSince(start), tokens: tokens)
-                await MainActor.run { if !Task.isCancelled { completion(.success(stats)) } }
-            } catch {
-                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-                let mapped = LlamaServer.map(error)
-                await MainActor.run {
-                    if case Failure.notRunning = mapped { self.status = .unavailable }
-                    if !Task.isCancelled { completion(.failure(mapped)) }
-                }
-            }
-        }
+        // App-lifetime singleton: capturing self strongly is fine.
+        return AI.stream(req, session: session,
+                         httpError: { body, code in
+                             Failure.server(LlamaServer.errorMessage(body) ?? "llama-server returned HTTP \(code).")
+                         },
+                         mapError: LlamaServer.map,
+                         texts: { obj in
+                             if let err = obj["error"] as? [String: Any] {
+                                 throw Failure.server(err["message"] as? String ?? "llama-server error")
+                             }
+                             let delta = (obj["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any]
+                             return (delta?["content"] as? String).map { [$0] } ?? []
+                         },
+                         onOpen: { self.status = .available },
+                         onFailure: { if case Failure.notRunning = $0 { self.status = .unavailable } },
+                         onText: onText, completion: completion)
     }
 
     // MARK: - Helpers

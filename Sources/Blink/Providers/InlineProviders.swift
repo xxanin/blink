@@ -71,23 +71,34 @@ final class CommandProvider: Provider {
         let keywords: [String]
         /// Typing exactly this puts the command first (the prefixes: "kill", "k", "f").
         var triggers: [String] = []
-        let icon: NSImage
+        let symbol: String
+        let color: NSColor
         let hint: String
         let run: () -> ResultItem.Outcome
     }
 
+    // Icons are drawn per result rather than kept here, so they follow light/dark changes.
     private lazy var commands: [Command] = [
         Command(title: "Kill Process", keywords: ["kill", "force quit", "process", "terminate"],
-                triggers: ["kill", "k"], icon: Icons.tile("xmark.octagon.fill", .systemRed), hint: "Choose Process",
+                triggers: ["kill", "k"], symbol: "xmark.octagon.fill", color: .systemRed, hint: "Choose Process",
                 run: { .setQuery("kill ") }),
         Command(title: "Search Files", keywords: ["files", "folders", "find", "documents"],
-                triggers: ["f"], icon: Icons.tile("folder.fill", .systemBlue), hint: "Search",
+                triggers: ["f"], symbol: "folder.fill", color: .systemBlue, hint: "Search",
                 run: { .setQuery("f ") }),
+        Command(title: "Find Port", keywords: ["port", "listening", "localhost", "server", "tcp"],
+                triggers: ["port"], symbol: "network", color: .systemTeal, hint: "Choose Port",
+                run: { .setQuery("port ") }),
+        Command(title: "Define Word", keywords: ["define", "dictionary", "meaning", "word"],
+                triggers: ["define", "def"], symbol: "character.book.closed.fill", color: .systemBrown,
+                hint: "Look Up", run: { .setQuery("define ") }),
+        Command(title: "Pick Color", keywords: ["color", "colour", "picker", "eyedropper", "hex"],
+                symbol: "eyedropper", color: .systemPink, hint: "Pick",
+                run: { DispatchQueue.main.async { ColorPicker.pick() }; return .hide }),
         Command(title: "Blink Settings", keywords: ["settings", "preferences", "hotkey", "currency"],
-                icon: Icons.tile("gearshape.fill", .systemGray), hint: "Open",
+                symbol: "gearshape.fill", color: .systemGray, hint: "Open",
                 run: { [weak self] in self?.openSettings(); return .hide }),
         Command(title: "Quit Blink", keywords: ["quit", "exit"],
-                icon: Icons.tile("power", .systemGray), hint: "Quit",
+                symbol: "power", color: .systemGray, hint: "Quit",
                 run: { NSApp.terminate(nil); return .hide }),
     ]
 
@@ -98,8 +109,8 @@ final class CommandProvider: Provider {
             guard let best = scores.max() else { return nil }
             // Slightly below apps with an equal match, unless the prefix itself was typed.
             let score = c.triggers.contains(query.lowercased()) ? 10_000 : best * 0.9
-            return ResultItem(title: c.title, subtitle: nil, icon: .image(c.icon), actionHint: c.hint,
-                              score: score, id: c.title, perform: { _ in c.run() })
+            return ResultItem(title: c.title, subtitle: nil, icon: .image(Icons.tile(c.symbol, c.color)),
+                              actionHint: c.hint, score: score, id: c.title, perform: { _ in c.run() })
         }
     }
 }
@@ -177,5 +188,96 @@ final class TimeZoneProvider: Provider {
         let secs = tz.secondsFromGMT(for: d)
         let h = abs(secs) / 3600, m = abs(secs) % 3600 / 60
         return "UTC" + (secs < 0 ? "−" : "+") + String(h) + (m > 0 ? String(format: ":%02d", m) : "")
+    }
+}
+
+/// "next friday", "in 3 weeks", "days until christmas". Enter copies the date or the count.
+final class DateProvider: Provider {
+    private let fullDay: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .full
+        f.timeStyle = .none
+        return f
+    }()
+
+    private let shortDay: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEMMMdyyyy")
+        return f
+    }()
+
+    private let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.dateTimeStyle = .named
+        return f
+    }()
+
+    func results(for query: String) -> [ResultItem] {
+        let now = Date()
+        guard let q = DateQuery.parse(query, now: now) else { return [] }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        let title: String, subtitle: String, copied: String
+        switch q {
+        case .date(let d, let hasTime):
+            if hasTime {
+                title = d.formatted(date: .complete, time: .shortened)
+                subtitle = relative.localizedString(for: d, relativeTo: now)
+            } else {
+                title = fullDay.string(from: d)
+                let days = cal.dateComponents([.day], from: today, to: d).day ?? 0
+                subtitle = days == 0 ? "today" : relative.localizedString(from: DateComponents(day: days))
+            }
+            copied = title
+        case .span(let from, let to, let unit):
+            let (count, text) = DateQuery.describe(from: from, to: to, unit: unit)
+            title = text
+            subtitle = "\(shortDay.string(from: from)) → \(shortDay.string(from: to))"
+            copied = String(count)
+        }
+        return [ResultItem(
+            title: title,
+            subtitle: subtitle,
+            icon: .image(Icons.tile("calendar", .systemRed)),
+            actionHint: "Copy",
+            score: 10_000,
+            prominent: true,
+            perform: { _ in Pasteboard.copy(copied); return .hide }
+        )]
+    }
+}
+
+/// A typed web address opens directly instead of going through web search.
+final class WebAddressProvider: Provider {
+    func results(for query: String) -> [ResultItem] {
+        guard let url = WebAddress.url(from: query) else { return [] }
+        return [ResultItem(
+            title: "Open \(query.trimmingCharacters(in: .whitespaces))",
+            subtitle: url.absoluteString,
+            icon: .image(Icons.tile("safari.fill", .systemBlue)),
+            actionHint: "Open · ⇧↩ Copy",
+            score: 9_000,
+            perform: { copy in
+                if copy { Pasteboard.copy(url.absoluteString) } else { NSWorkspace.shared.open(url) }
+                return .hide
+            }
+        )]
+    }
+}
+
+/// "Pick Color": the system magnifier; the clicked color is copied as hex.
+enum ColorPicker {
+    private static var sampler: NSColorSampler?
+
+    static func pick() {
+        let s = NSColorSampler()
+        sampler = s
+        s.show { color in
+            sampler = nil
+            guard let c = color?.usingColorSpace(.sRGB) else { return }
+            let hex = [c.redComponent, c.greenComponent, c.blueComponent]
+                .map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+            Pasteboard.copy("#" + hex)
+        }
     }
 }

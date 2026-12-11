@@ -16,7 +16,7 @@ public struct CurrencyQuery: Equatable {
     ]
 
     static let aliases: [String: String] = [
-        "dollar": "USD", "dollars": "USD", "bucks": "USD", "usd$": "USD",
+        "dollar": "USD", "dollars": "USD", "bucks": "USD",
         "euro": "EUR", "euros": "EUR",
         "pound": "GBP", "pounds": "GBP", "quid": "GBP",
         "yen": "JPY", "yuan": "CNY", "rmb": "CNY",

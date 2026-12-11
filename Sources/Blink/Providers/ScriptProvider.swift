@@ -41,9 +41,7 @@ final class ScriptProvider: Provider {
                 score: best + 15 * log2(1 + uses),
                 id: script.path,
                 perform: { _ in
-                    var counts = Settings.launchCounts
-                    counts[script.path, default: 0] += 1
-                    Settings.launchCounts = counts
+                    Settings.recordLaunch(script.path)
                     return .script(script)
                 }
             )

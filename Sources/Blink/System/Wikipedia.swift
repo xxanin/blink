@@ -35,7 +35,8 @@ enum Wikipedia {
         }
         var found: [String] = []
         for guess in guesses {
-            let title = renamed[renamed[guess] ?? guess] ?? renamed[guess] ?? guess
+            let normalized = renamed[guess] ?? guess
+            let title = renamed[normalized] ?? normalized
             if existing.contains(title), !found.contains(title) { found.append(title) }
         }
         if found.isEmpty, let hit = await search(guesses[0]) { found.append(hit) }
