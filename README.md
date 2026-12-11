@@ -65,7 +65,7 @@ Anything that needs a new permission or a background service stays out.
   rather than using Spotlight: full depth in Downloads, Desktop, Documents and
   media, folders only elsewhere. It skips Library, node_modules, build output
   and the like. Every typed word has to appear in the name, so results stay
-  predictable, and a search over ~25k entries takes about a millisecond.
+  predictable, and a search takes a few milliseconds at most.
 - **Processes (`k`) and ports (`port`).** Read straight from the kernel
   (sysctl, proc_pidinfo) instead of running `ps` or `lsof`, so they show up
   instantly. ↩ quits, ⇧↩ force-quits.
