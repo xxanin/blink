@@ -1,7 +1,6 @@
 import Foundation
 import Security
 
-/// Generic-password items in the login keychain, scoped to Blink.
 enum Keychain {
     private static let service = "app.blink.launcher"
 
@@ -18,7 +17,7 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Empty value deletes the item.
+    // An empty value deletes the item.
     static func set(_ value: String, for account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

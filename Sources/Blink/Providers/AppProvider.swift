@@ -1,13 +1,10 @@
 import AppKit
 import BlinkCore
 
-/// Indexes .app bundles from the standard folders and launches them.
-/// The index is a plain in-memory array (a few hundred entries), rebuilt in the
-/// background when a watched folder changes.
 final class AppProvider: Provider {
     struct App {
         let name: String
-        let fileName: String? // set when it differs from the localized name
+        let fileName: String?
         let path: String
     }
 
@@ -16,14 +13,22 @@ final class AppProvider: Provider {
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var pendingReindex: DispatchWorkItem?
     private let queue = DispatchQueue(label: "blink.app-index", qos: .userInitiated)
+    private static let rescanInterval: TimeInterval = 300
+    private static let reindexDelay = 1.0
+    private static let useWeight = 15.0
 
-    private static var searchRoots: [(path: String, depth: Int)] {
+    private struct SearchRoot {
+        let path: String
+        let depth: Int
+    }
+
+    private static var searchRoots: [SearchRoot] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return [
-            ("/Applications", 3),
-            ("/System/Applications", 2),
-            ("/System/Library/CoreServices/Applications", 1),
-            ("\(home)/Applications", 3),
+            SearchRoot(path: "/Applications", depth: 3),
+            SearchRoot(path: "/System/Applications", depth: 2),
+            SearchRoot(path: "/System/Library/CoreServices/Applications", depth: 1),
+            SearchRoot(path: "\(home)/Applications", depth: 3),
         ]
     }
 
@@ -34,7 +39,7 @@ final class AppProvider: Provider {
 
     func panelWillShow() {
         // Folder watchers only see top-level changes; a cheap periodic rescan covers nested ones.
-        if Date().timeIntervalSince(lastIndexed) > 300 { reindex() }
+        if Date().timeIntervalSince(lastIndexed) > Self.rescanInterval { reindex() }
     }
 
     func results(for query: String) -> [ResultItem] {
@@ -43,8 +48,8 @@ final class AppProvider: Provider {
         var out: [ResultItem] = []
         for app in apps {
             var best = FuzzyMatcher.score(query, app.name)
-            if let alt = app.fileName, let s = FuzzyMatcher.score(query, alt) {
-                best = max(best ?? s, s)
+            if let fileName = app.fileName, let fileScore = FuzzyMatcher.score(query, fileName) {
+                best = max(best ?? fileScore, fileScore)
             }
             guard let score = best else { continue }
             let uses = Double(counts[app.path] ?? 0)
@@ -53,7 +58,7 @@ final class AppProvider: Provider {
                 subtitle: nil,
                 icon: .file(app.path),
                 actionHint: "Open",
-                score: score + 15 * log2(1 + uses),
+                score: score + Self.useWeight * log2(1 + uses),
                 id: app.path,
                 perform: { [weak self] _ in
                     self?.launch(app)
@@ -70,8 +75,6 @@ final class AppProvider: Provider {
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: config)
         Settings.recordLaunch(app.path)
     }
-
-    // MARK: - Indexing
 
     func reindex() {
         lastIndexed = Date()
@@ -104,18 +107,18 @@ final class AppProvider: Provider {
         add(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
         for root in searchRoots {
             let rootURL = URL(fileURLWithPath: root.path)
-            guard let e = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isDirectoryKey],
-                                        options: [.skipsPackageDescendants])
+            guard let walker = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isDirectoryKey],
+                                             options: [.skipsPackageDescendants])
             else { continue }
-            for case let url as URL in e {
-                // Not using .skipsHiddenFiles: /Applications/Safari.app is a hidden-flagged symlink.
+            for case let url as URL in walker {
+                // Not .skipsHiddenFiles: /Applications/Safari.app is a hidden-flagged symlink.
                 if url.lastPathComponent.hasPrefix(".") {
-                    e.skipDescendants()
+                    walker.skipDescendants()
                 } else if url.pathExtension == "app" {
                     add(url)
-                    e.skipDescendants()
-                } else if e.level >= root.depth {
-                    e.skipDescendants()
+                    walker.skipDescendants()
+                } else if walker.level >= root.depth {
+                    walker.skipDescendants()
                 }
             }
         }
@@ -140,6 +143,6 @@ final class AppProvider: Provider {
         pendingReindex?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.reindex() }
         pendingReindex = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reindexDelay, execute: work)
     }
 }

@@ -1,11 +1,11 @@
 import AppKit
 
-/// A label added onto the glass (plus-lighter) in dark, as Spotlight draws text. AppKit gives labels in glass its
-/// own vibrancy filter instead, which darkens text over the selection, so that is turned off.
+// Added onto the glass (plus-lighter) in dark like Spotlight's text; AppKit's own vibrancy darkens it over the
+// selection, so that is turned off.
 final class BlendedLabel: NSTextField {
     init() {
         super.init(frame: .zero)
-        // What NSTextField(labelWithString:) sets up, which it doesn't do for subclasses.
+        // NSTextField(labelWithString:) doesn't set these up for subclasses.
         isBezeled = false
         drawsBackground = false
         isEditable = false
@@ -15,7 +15,7 @@ final class BlendedLabel: NSTextField {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Off for color emoji, which adding washes out.
+    // Off for color emoji, which adding washes out.
     var blends = true { didSet { blend() } }
 
     override var allowsVibrancy: Bool { false }
@@ -35,7 +35,6 @@ final class BlendedLabel: NSTextField {
         blend()
     }
 
-    /// Only in dark: the vibrant dark colors are made for adding; light has no measured counterpart yet.
     private func blend() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         layer?.compositingFilter = dark && blends ? "plusL" : nil
@@ -44,6 +43,15 @@ final class BlendedLabel: NSTextField {
 
 final class ResultCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("ResultCell")
+    private static let emojiSpacing: CGFloat = 6
+    private static let subtitleFontSize: CGFloat = 15
+    private static let titleFontSize: CGFloat = 17
+    private static let prominentTitleFontSize: CGFloat = 22
+    private static let accessoryFontSize: CGFloat = 11
+    private static let iconCenterX: CGFloat = 36
+    private static let textLeading: CGFloat = 69
+    private static let accessoryGap: CGFloat = 12
+    private static let accessoryTrailing: CGFloat = 20
 
     private let icon = NSImageView()
     private let emoji = BlendedLabel()
@@ -55,7 +63,7 @@ final class ResultCell: NSTableCellView {
     override init(frame: NSRect) {
         let titleRow = NSStackView(views: [emoji, title])
         titleRow.alignment = .firstBaseline
-        titleRow.spacing = 6
+        titleRow.spacing = Self.emojiSpacing
         textStack = NSStackView(views: [titleRow, subtitle])
         super.init(frame: frame)
         identifier = Self.id
@@ -66,7 +74,7 @@ final class ResultCell: NSTableCellView {
         title.lineBreakMode = .byTruncatingTail
         title.textColor = .labelColor
         subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.font = .systemFont(ofSize: 15)
+        subtitle.font = .systemFont(ofSize: Self.subtitleFontSize)
         subtitle.textColor = .tertiaryLabelColor
         accessory.alignment = .right
         accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -83,15 +91,14 @@ final class ResultCell: NSTableCellView {
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            // Icons.size canvas around Spotlight's 36 pt icon box at x 18; text at x 69.
-            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 36),
+            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: Self.iconCenterX),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: Icons.size.width),
             icon.heightAnchor.constraint(equalToConstant: Icons.size.height),
-            textStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 69),
+            textStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.textLeading),
             textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            accessory.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 12),
-            accessory.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            accessory.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: Self.accessoryGap),
+            accessory.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.accessoryTrailing),
             accessory.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -103,7 +110,7 @@ final class ResultCell: NSTableCellView {
         case .file(let path): icon.image = Icons.file(path)
         case .image(let img): icon.image = img
         }
-        title.font = item.prominent ? .systemFont(ofSize: 22, weight: .semibold) : .systemFont(ofSize: 17)
+        title.font = item.prominent ? .systemFont(ofSize: Self.prominentTitleFontSize, weight: .semibold) : .systemFont(ofSize: Self.titleFontSize)
         let lead = Self.leadingEmoji(item.title)
         emoji.stringValue = lead ?? ""
         emoji.font = title.font
@@ -119,17 +126,18 @@ final class ResultCell: NSTableCellView {
         return String(c)
     }
 
-    /// The selected row's actions in keycaps; the other rows' ⌘N as plain text, like menu shortcuts.
     func setAccessory(_ text: String, selected: Bool) {
-        accessory.attributedStringValue = selected ? KeyHints.attributed(text, size: 11) : NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.tertiaryLabelColor,
+        accessory.attributedStringValue = selected ? KeyHints.attributed(text, size: Self.accessoryFontSize) : NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: Self.accessoryFontSize), .foregroundColor: NSColor.tertiaryLabelColor,
         ])
     }
 }
 
-/// Spotlight's selection and divider fill: grey added onto the glass (plus-lighter) in dark; light has no
-/// measured counterpart yet, so it keeps a faint label-colored fill.
+// Spotlight's dark fill is grey added onto the glass; light isn't measured yet, so it keeps a faint fill.
 final class GlassPlate: NSView {
+    private static let darkGrey: CGFloat = 0.137
+    private static let lightAlpha: CGFloat = 0.09
+
     init(radius: CGFloat = 0) {
         super.init(frame: .zero)
         wantsLayer = true
@@ -142,23 +150,25 @@ final class GlassPlate: NSView {
 
     override func updateLayer() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.backgroundColor = dark ? CGColor(srgbRed: 0.137, green: 0.137, blue: 0.137, alpha: 1) : NSColor.labelColor.withAlphaComponent(0.09).cgColor
+        layer?.backgroundColor = dark ? CGColor(srgbRed: Self.darkGrey, green: Self.darkGrey, blue: Self.darkGrey, alpha: 1)
+            : NSColor.labelColor.withAlphaComponent(Self.lightAlpha).cgColor
         layer?.compositingFilter = dark ? "plusL" : nil
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Spotlight's selection: a 620 × 56 plate, radius 18. Text colors stay unchanged.
 final class ResultRowView: NSTableRowView {
     static let id = NSUserInterfaceItemIdentifier("ResultRow")
-    private let plate = GlassPlate(radius: 18)
+    private static let plateRadius: CGFloat = 18
+    private static let plateInsetX: CGFloat = 10
+    private let plate = GlassPlate(radius: plateRadius)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = Self.id
         plate.isHidden = true
-        addSubview(plate, positioned: .below, relativeTo: nil) // under the cell
+        addSubview(plate, positioned: .below, relativeTo: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -171,6 +181,6 @@ final class ResultRowView: NSTableRowView {
 
     override func layout() {
         super.layout()
-        plate.frame = bounds.insetBy(dx: 10, dy: 1)
+        plate.frame = bounds.insetBy(dx: Self.plateInsetX, dy: 1)
     }
 }

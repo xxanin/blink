@@ -1,6 +1,5 @@
 import Foundation
 
-/// Web search URL templates; `%s` is replaced by the query.
 public struct SearchEngine: Equatable, Sendable {
     public let name: String
     public let template: String
@@ -20,18 +19,19 @@ public struct SearchEngine: Equatable, Sendable {
         SearchEngine(name: "Brave", template: "https://search.brave.com/search?q=%s"),
     ]
 
-    /// Preset with this template, or a custom engine named after its host ("search.example.org").
     public static func forTemplate(_ template: String) -> SearchEngine {
         if let preset = presets.first(where: { $0.template == template }) { return preset }
         let host = URL(string: template.replacingOccurrences(of: "%s", with: "q"))?.host ?? "Web"
-        return SearchEngine(name: host.hasPrefix("www.") ? String(host.dropFirst(4)) : host, template: template)
+        let wwwPrefix = "www."
+        let name = host.hasPrefix(wwwPrefix) ? String(host.dropFirst(wwwPrefix.count)) : host
+        return SearchEngine(name: name, template: template)
     }
 
     public func url(for query: String) -> URL? {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#")
         guard template.contains("%s"),
-              let q = query.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        return URL(string: template.replacingOccurrences(of: "%s", with: q))
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return URL(string: template.replacingOccurrences(of: "%s", with: encoded))
     }
 }

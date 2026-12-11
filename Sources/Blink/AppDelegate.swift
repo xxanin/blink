@@ -43,7 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Opening Blink.app while it's already running shows the launcher.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         launcher.show()
         return false
@@ -54,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Hotkey.shared.register(combo) { [weak self] in self?.launcher.toggle() }
     }
 
-    /// Invisible (LSUIElement) but gives the Settings window ⌘W / ⌘Q / text editing shortcuts.
+    // Invisible (LSUIElement), but gives the Settings window Cmd-W, Cmd-Q and text editing shortcuts.
     private static func makeMainMenu() -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem()

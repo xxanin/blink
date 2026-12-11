@@ -2,9 +2,8 @@ import AppKit
 import BlinkCore
 import Carbon.HIToolbox
 
-/// Thin UserDefaults wrapper. Everything is also settable via `defaults write app.blink.launcher …`.
 enum Settings {
-    private static let d = UserDefaults.standard
+    private static let store = UserDefaults.standard
 
     private static let defaults: [String: Any] = [
         "hotkeyKeyCode": kVK_Space,
@@ -20,67 +19,64 @@ enum Settings {
     ]
 
     static func registerDefaults() {
-        d.register(defaults: defaults)
+        store.register(defaults: defaults)
     }
 
     private static func string(_ key: String) -> String {
-        d.string(forKey: key) ?? defaults[key] as? String ?? ""
+        store.string(forKey: key) ?? defaults[key] as? String ?? ""
     }
 
     static var hotkey: KeyCombo {
         get {
-            KeyCombo(keyCode: UInt32(d.integer(forKey: "hotkeyKeyCode")),
-                     modifiers: UInt32(d.integer(forKey: "hotkeyModifiers")),
+            KeyCombo(keyCode: UInt32(store.integer(forKey: "hotkeyKeyCode")),
+                     modifiers: UInt32(store.integer(forKey: "hotkeyModifiers")),
                      keyLabel: string("hotkeyKeyLabel"))
         }
         set {
-            d.set(Int(newValue.keyCode), forKey: "hotkeyKeyCode")
-            d.set(Int(newValue.modifiers), forKey: "hotkeyModifiers")
-            d.set(newValue.keyLabel, forKey: "hotkeyKeyLabel")
+            store.set(Int(newValue.keyCode), forKey: "hotkeyKeyCode")
+            store.set(Int(newValue.modifiers), forKey: "hotkeyModifiers")
+            store.set(newValue.keyLabel, forKey: "hotkeyKeyLabel")
         }
     }
 
     static var defaultCurrency: String {
         get { string("defaultCurrency") }
-        set { d.set(newValue, forKey: "defaultCurrency") }
+        set { store.set(newValue, forKey: "defaultCurrency") }
     }
 
     static var aiModel: String {
         get { string("aiModel") }
-        set { d.set(newValue, forKey: "aiModel") }
+        set { store.set(newValue, forKey: "aiModel") }
     }
 
     static var llamaHost: String { string("llamaHost") }
 
     static var aiBackend: AI.Kind {
-        get { d.string(forKey: "aiBackend").flatMap(AI.Kind.init) ?? .local }
-        set { d.set(newValue.rawValue, forKey: "aiBackend") }
+        get { store.string(forKey: "aiBackend").flatMap(AI.Kind.init) ?? .local }
+        set { store.set(newValue.rawValue, forKey: "aiBackend") }
     }
 
     static var googleModel: String {
         get { string("googleModel") }
-        set { d.set(newValue, forKey: "googleModel") }
+        set { store.set(newValue, forKey: "googleModel") }
     }
 
-    /// Web search for ⇧↩ on answers and the "Search …" row: a URL template with `%s` for the query.
     static var searchEngine: SearchEngine {
         get { SearchEngine.forTemplate(string("searchEngine")) }
-        set { d.set(newValue.template, forKey: "searchEngine") }
+        set { store.set(newValue.template, forKey: "searchEngine") }
     }
 
-    /// Transforms work on the selected text when Accessibility access is granted.
     static var useSelection: Bool {
-        get { d.bool(forKey: "useSelection") }
-        set { d.set(newValue, forKey: "useSelection") }
+        get { store.bool(forKey: "useSelection") }
+        set { store.set(newValue, forKey: "useSelection") }
     }
 
-    /// Keyboard input source ID selected while the panel is open; empty leaves the layout alone.
     static var inputSource: String {
-        get { d.string(forKey: "inputSource") ?? "" }
-        set { d.set(newValue, forKey: "inputSource") }
+        get { store.string(forKey: "inputSource") ?? "" }
+        set { store.set(newValue, forKey: "inputSource") }
     }
 
-    /// Kept in the Keychain, not defaults; cached so requests don't hit the Keychain every time.
+    // Cached so requests don't hit the Keychain every time.
     private static var cachedGoogleKey: String?
     static var googleAPIKey: String {
         get {
@@ -96,23 +92,23 @@ enum Settings {
         }
     }
 
-    /// How often each app, file or script (by path) was opened from Blink. Read on every keystroke, so kept in memory.
-    private(set) static var launchCounts: [String: Int] = d.dictionary(forKey: "launchCounts") as? [String: Int] ?? [:]
+    // Read on every keystroke, so kept in memory.
+    private(set) static var launchCounts: [String: Int] = store.dictionary(forKey: "launchCounts") as? [String: Int] ?? [:]
 
     static func recordLaunch(_ path: String) {
         launchCounts[path, default: 0] += 1
-        d.set(launchCounts, forKey: "launchCounts")
+        store.set(launchCounts, forKey: "launchCounts")
     }
 
     static var didOnboard: Bool {
-        get { d.bool(forKey: "didOnboard") }
-        set { d.set(newValue, forKey: "didOnboard") }
+        get { store.bool(forKey: "didOnboard") }
+        set { store.set(newValue, forKey: "didOnboard") }
     }
 }
 
 struct KeyCombo: Equatable {
     var keyCode: UInt32
-    var modifiers: UInt32 // Carbon modifier mask
+    var modifiers: UInt32
     var keyLabel: String
 
     var displayString: String {

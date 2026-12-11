@@ -2,18 +2,29 @@ import AppKit
 import BlinkCore
 import Darwin
 
-/// Lists running processes (GUI apps + BSD processes) and kills them.
-/// Active only in "kill" mode — the controller routes `kill <name>` queries here.
 final class ProcessProvider: Provider {
     struct Proc {
         let pid: pid_t
         let name: String
         let path: String?
         let uid: uid_t
-        let app: NSRunningApplication? // only regular (Dock) apps; helpers are treated as processes
-        let bundlePath: String? // icon source for apps; goes through the shared icon cache
-        let memory: UInt64? // resident bytes; nil if not readable (other users' processes)
+        let app: NSRunningApplication? // only regular (Dock) apps; helpers count as processes
+        let bundlePath: String?
+        let memory: UInt64? // nil for other users' processes
     }
+
+    private struct Scored {
+        let process: Proc
+        let score: Double
+    }
+
+    static let pathBufferSize = 4 * Int(MAXPATHLEN)
+    private static let appBoost = 100_000.0
+    private static let appMatchBonus = 5.0
+    private static let pidMatchScore = 1000.0
+    private static let bytesPerMB = 1_048_576.0
+    private static let maxRows = 60
+    private static let processListSlack = 32
 
     private var snapshot: [Proc]?
     private var killed = Set<pid_t>()
@@ -27,25 +38,29 @@ final class ProcessProvider: Provider {
         if snapshot == nil { snapshot = Self.listProcesses() }
         let procs = snapshot!.filter { !killed.contains($0.pid) }
 
-        var scored: [(Proc, Double)] = []
-        for p in procs {
-            if query.isEmpty {
-                // Apps first, then heaviest processes.
-                let mem = Double(p.memory ?? 0) / 1_048_576
-                scored.append((p, (p.app != nil ? 100_000 : 0) + mem))
-            } else if let s = FuzzyMatcher.score(query, p.name) {
-                scored.append((p, s + (p.app != nil ? 5 : 0)))
-            } else if let pid = Int32(query), pid == p.pid {
-                scored.append((p, 1000))
-            }
+        let scored = procs.compactMap { process in
+            Self.score(process, query: query).map { Scored(process: process, score: $0) }
+        }.sorted { $0.score > $1.score }
+        return scored.prefix(Self.maxRows).map { item(for: $0.process, score: $0.score) }
+    }
+
+    private static func score(_ p: Proc, query: String) -> Double? {
+        if query.isEmpty {
+            let megabytes = Double(p.memory ?? 0) / bytesPerMB
+            return (p.app != nil ? appBoost : 0) + megabytes
         }
-        scored.sort { $0.1 > $1.1 }
-        return scored.prefix(60).map { item(for: $0.0, score: $0.1) }
+        if let nameScore = FuzzyMatcher.score(query, p.name) {
+            return nameScore + (p.app != nil ? appMatchBonus : 0)
+        }
+        if let pid = Int32(query), pid == p.pid { return pidMatchScore }
+        return nil
     }
 
     private func item(for p: Proc, score: Double) -> ResultItem {
         var parts = ["PID \(p.pid)"]
-        if let m = p.memory { parts.append(ByteCountFormatter.string(fromByteCount: Int64(m), countStyle: .memory)) }
+        if let memory = p.memory {
+            parts.append(ByteCountFormatter.string(fromByteCount: Int64(memory), countStyle: .memory))
+        }
         if p.uid != getuid() { parts.append(Self.userName(p.uid)) }
 
         let icon: ResultItem.Icon
@@ -79,7 +94,7 @@ final class ProcessProvider: Provider {
             return .refresh
         }
         if errno == EPERM {
-            // Not ours (root/other user) — ask for admin rights via the standard system prompt.
+            // Root's or another user's: ask for admin rights through the standard system prompt.
             let script = "do shell script \"kill -\(signal) \(p.pid)\" with administrator privileges"
             var error: NSDictionary?
             NSAppleScript(source: script)?.executeAndReturnError(&error)
@@ -90,16 +105,14 @@ final class ProcessProvider: Provider {
         return .refresh
     }
 
-    // MARK: - Process enumeration
-
     static func listProcesses() -> [Proc] {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
-        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return [] }
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else { return [] }
         let stride = MemoryLayout<kinfo_proc>.stride
-        var buf = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
+        var buf = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + processListSlack)
         size = buf.count * stride
-        guard sysctl(&mib, 4, &buf, &size, nil, 0) == 0 else { return [] }
+        guard sysctl(&mib, u_int(mib.count), &buf, &size, nil, 0) == 0 else { return [] }
         let count = size / stride
 
         var apps: [pid_t: NSRunningApplication] = [:]
@@ -108,7 +121,7 @@ final class ProcessProvider: Provider {
         let me = getpid()
         var out: [Proc] = []
         out.reserveCapacity(count)
-        var pathBuf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        var pathBuf = [CChar](repeating: 0, count: pathBufferSize)
 
         for i in 0..<count {
             let kp = buf[i]
@@ -138,15 +151,15 @@ final class ProcessProvider: Provider {
     }
 
     static func enclosingAppPath(_ path: String) -> String? {
-        guard let r = path.range(of: ".app/") else { return nil }
-        return String(path[..<r.lowerBound]) + ".app"
+        guard let range = path.range(of: ".app/") else { return nil }
+        return String(path[..<range.lowerBound]) + ".app"
     }
 
     private static var userNames: [uid_t: String] = [:]
     static func userName(_ uid: uid_t) -> String {
-        if let n = userNames[uid] { return n }
-        let n = getpwuid(uid).map { String(cString: $0.pointee.pw_name) } ?? "uid \(uid)"
-        userNames[uid] = n
-        return n
+        if let cached = userNames[uid] { return cached }
+        let name = getpwuid(uid).map { String(cString: $0.pointee.pw_name) } ?? "uid \(uid)"
+        userNames[uid] = name
+        return name
     }
 }

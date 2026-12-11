@@ -10,14 +10,14 @@ struct Script {
     var fileName: String { (path as NSString).lastPathComponent }
 }
 
-/// Executables in ~/.config/blink/scripts (symlinks too), described by their header comments.
-/// The folder is rescanned in the background whenever the panel opens; only changed files are re-read.
 final class ScriptProvider: Provider {
     static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/blink/scripts").path
 
     private var scripts: [Script] = []
     private let queue = DispatchQueue(label: "blink.script-index", qos: .userInitiated)
+    private static let useWeight = 15.0
+    private static let headerBytes = 4096
 
     init() {
         rescan()
@@ -38,7 +38,7 @@ final class ScriptProvider: Provider {
                 subtitle: script.fileName,
                 icon: .image(Self.icon(script)),
                 actionHint: script.header.mode == .output ? "Show" : "Run",
-                score: best + 15 * log2(1 + uses),
+                score: best + Self.useWeight * log2(1 + uses),
                 id: script.path,
                 perform: { _ in
                     Settings.recordLaunch(script.path)
@@ -59,8 +59,6 @@ final class ScriptProvider: Provider {
         "indigo": .systemIndigo, "purple": .systemPurple, "pink": .systemPink, "brown": .systemBrown,
         "gray": .systemGray,
     ]
-
-    // MARK: - Indexing
 
     private func rescan() {
         let known = Dictionary(scripts.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
@@ -86,10 +84,9 @@ final class ScriptProvider: Provider {
         }
     }
 
-    /// The header is at the top; 4 KB covers it without reading whole files.
     private static func head(_ path: String) -> String {
         guard let handle = FileHandle(forReadingAtPath: path) else { return "" }
         defer { try? handle.close() }
-        return String(decoding: handle.readData(ofLength: 4096), as: UTF8.self)
+        return String(decoding: handle.readData(ofLength: headerBytes), as: UTF8.self)
     }
 }

@@ -1,6 +1,5 @@
 import Foundation
 
-/// Parses "5 km to mi", "180cm in ft", "-5 c to f", "2 gb mb", "10 kg" (→ counterpart unit).
 public struct UnitQuery {
     public let amount: Double
     public let from: UnitDef
@@ -10,19 +9,20 @@ public struct UnitQuery {
         Measurement(value: amount, unit: from.unit).converted(to: to.unit).value
     }
 
-    public struct UnitDef: @unchecked Sendable { // immutable
+    // Dimension isn't Sendable; these are never mutated.
+    public struct UnitDef: @unchecked Sendable {
         public let unit: Dimension
         public let label: String
         let aliases: [String]
-        /// Default target when the query names only one unit.
         let counterpart: String?
     }
 
-    private static let day = UnitDuration(symbol: "d", converter: UnitConverterLinear(coefficient: 86_400))
-    private static let week = UnitDuration(symbol: "wk", converter: UnitConverterLinear(coefficient: 604_800))
+    private static let secondsPerDay = 86_400.0
+    private static let secondsPerWeek = 7 * secondsPerDay
+    private static let day = UnitDuration(symbol: "d", converter: UnitConverterLinear(coefficient: secondsPerDay))
+    private static let week = UnitDuration(symbol: "wk", converter: UnitConverterLinear(coefficient: secondsPerWeek))
 
     static let defs: [UnitDef] = [
-        // Length
         .init(unit: UnitLength.millimeters, label: "mm", aliases: ["millimeter", "millimeters", "millimetre", "millimetres"], counterpart: "in"),
         .init(unit: UnitLength.centimeters, label: "cm", aliases: ["centimeter", "centimeters", "centimetre", "centimetres"], counterpart: "in"),
         .init(unit: UnitLength.meters, label: "m", aliases: ["meter", "meters", "metre", "metres"], counterpart: "ft"),
@@ -32,7 +32,6 @@ public struct UnitQuery {
         .init(unit: UnitLength.yards, label: "yd", aliases: ["yard", "yards", "yds"], counterpart: "m"),
         .init(unit: UnitLength.miles, label: "mi", aliases: ["mile", "miles"], counterpart: "km"),
         .init(unit: UnitLength.nauticalMiles, label: "nmi", aliases: ["nm"], counterpart: "km"),
-        // Mass
         .init(unit: UnitMass.milligrams, label: "mg", aliases: ["milligram", "milligrams"], counterpart: "g"),
         .init(unit: UnitMass.grams, label: "g", aliases: ["gram", "grams", "gr"], counterpart: "oz"),
         .init(unit: UnitMass.kilograms, label: "kg", aliases: ["kilogram", "kilograms", "kilo", "kilos", "kgs"], counterpart: "lb"),
@@ -40,11 +39,9 @@ public struct UnitQuery {
         .init(unit: UnitMass.ounces, label: "oz", aliases: ["ounce", "ounces"], counterpart: "g"),
         .init(unit: UnitMass.pounds, label: "lb", aliases: ["lbs", "pound", "pounds"], counterpart: "kg"),
         .init(unit: UnitMass.stones, label: "st", aliases: ["stone", "stones"], counterpart: "kg"),
-        // Temperature
         .init(unit: UnitTemperature.celsius, label: "°C", aliases: ["c", "celsius", "°c", "degc"], counterpart: "°F"),
         .init(unit: UnitTemperature.fahrenheit, label: "°F", aliases: ["f", "fahrenheit", "°f", "degf"], counterpart: "°C"),
         .init(unit: UnitTemperature.kelvin, label: "K", aliases: ["k", "kelvin"], counterpart: "°C"),
-        // Volume
         .init(unit: UnitVolume.milliliters, label: "ml", aliases: ["milliliter", "milliliters", "millilitre", "millilitres"], counterpart: "fl oz"),
         .init(unit: UnitVolume.centiliters, label: "cl", aliases: [], counterpart: "fl oz"),
         .init(unit: UnitVolume.liters, label: "l", aliases: ["liter", "liters", "litre", "litres", "ltr"], counterpart: "gal"),
@@ -57,26 +54,22 @@ public struct UnitQuery {
         .init(unit: UnitVolume.fluidOunces, label: "fl oz", aliases: ["floz"], counterpart: "ml"),
         .init(unit: UnitVolume.tablespoons, label: "tbsp", aliases: ["tablespoon", "tablespoons"], counterpart: "ml"),
         .init(unit: UnitVolume.teaspoons, label: "tsp", aliases: ["teaspoon", "teaspoons"], counterpart: "ml"),
-        // Speed
         .init(unit: UnitSpeed.kilometersPerHour, label: "km/h", aliases: ["kmh", "kph", "kmph"], counterpart: "mph"),
         .init(unit: UnitSpeed.milesPerHour, label: "mph", aliases: [], counterpart: "km/h"),
         .init(unit: UnitSpeed.metersPerSecond, label: "m/s", aliases: ["mps"], counterpart: "km/h"),
         .init(unit: UnitSpeed.knots, label: "kn", aliases: ["knot", "knots", "kt"], counterpart: "km/h"),
-        // Area
         .init(unit: UnitArea.squareMeters, label: "m²", aliases: ["m2", "sqm"], counterpart: "ft²"),
         .init(unit: UnitArea.squareKilometers, label: "km²", aliases: ["km2", "sqkm"], counterpart: "mi²"),
         .init(unit: UnitArea.squareFeet, label: "ft²", aliases: ["ft2", "sqft"], counterpart: "m²"),
         .init(unit: UnitArea.squareMiles, label: "mi²", aliases: ["mi2", "sqmi"], counterpart: "km²"),
         .init(unit: UnitArea.acres, label: "ac", aliases: ["acre", "acres"], counterpart: "ha"),
         .init(unit: UnitArea.hectares, label: "ha", aliases: ["hectare", "hectares"], counterpart: "ac"),
-        // Duration
         .init(unit: UnitDuration.milliseconds, label: "ms", aliases: ["millisecond", "milliseconds"], counterpart: "s"),
         .init(unit: UnitDuration.seconds, label: "s", aliases: ["sec", "secs", "second", "seconds"], counterpart: "min"),
         .init(unit: UnitDuration.minutes, label: "min", aliases: ["mins", "minute", "minutes"], counterpart: "h"),
         .init(unit: UnitDuration.hours, label: "h", aliases: ["hr", "hrs", "hour", "hours"], counterpart: "min"),
         .init(unit: day, label: "d", aliases: ["day", "days"], counterpart: "h"),
         .init(unit: week, label: "wk", aliases: ["week", "weeks"], counterpart: "d"),
-        // Data (decimal and binary)
         .init(unit: UnitInformationStorage.bytes, label: "B", aliases: ["byte", "bytes"], counterpart: "KB"),
         .init(unit: UnitInformationStorage.kilobytes, label: "KB", aliases: ["kilobyte", "kilobytes"], counterpart: "B"),
         .init(unit: UnitInformationStorage.megabytes, label: "MB", aliases: ["megabyte", "megabytes"], counterpart: "KB"),
@@ -88,7 +81,6 @@ public struct UnitQuery {
         .init(unit: UnitInformationStorage.tebibytes, label: "TiB", aliases: [], counterpart: "TB"),
         .init(unit: UnitInformationStorage.megabits, label: "Mbit", aliases: ["mbit", "mbits", "megabit", "megabits"], counterpart: "MB"),
         .init(unit: UnitInformationStorage.gigabits, label: "Gbit", aliases: ["gbit", "gbits", "gigabit", "gigabits"], counterpart: "GB"),
-        // Energy
         .init(unit: UnitEnergy.kilocalories, label: "kcal", aliases: ["calorie", "calories", "cal"], counterpart: "kJ"),
         .init(unit: UnitEnergy.kilojoules, label: "kJ", aliases: ["kilojoule", "kilojoules"], counterpart: "kcal"),
         .init(unit: UnitEnergy.kilowattHours, label: "kWh", aliases: ["kwh"], counterpart: "kJ"),
@@ -112,12 +104,11 @@ public struct UnitQuery {
 
         var sign = 1.0
         if s.first == "-" || s.first == "−" { sign = -1; s = s.dropFirst() }
-        let num = s.prefix { $0.isNumber || $0 == "." || $0 == "," }
-        guard num.contains(where: \.isNumber),
-              let value = CurrencyQuery.parseAmount(String(num)) else { return nil }
-        s = s.dropFirst(num.count)
+        let digits = s.prefix { $0.isNumber || $0 == "." || $0 == "," }
+        guard digits.contains(where: \.isNumber),
+              let value = CurrencyQuery.parseAmount(String(digits)) else { return nil }
+        s = s.dropFirst(digits.count)
 
-        // Multi-word unit names are joined before splitting ("fl oz" → "floz").
         let rest = s.lowercased()
             .replacingOccurrences(of: "fl oz", with: "floz")
             .replacingOccurrences(of: "sq ft", with: "sqft")
@@ -128,17 +119,17 @@ public struct UnitQuery {
         for (i, word) in words.enumerated() {
             // "in" is both a connector and inches: it's a connector only between two units.
             if CurrencyQuery.connectors.contains(word), !units.isEmpty, i < words.count - 1 { continue }
-            let w = word.hasPrefix("°") && word.count > 1 ? String(word.dropFirst()) : word
-            guard let u = unit(w) else { return nil }
-            units.append(u)
+            let name = word.hasPrefix("°") && word.count > 1 ? String(word.dropFirst()) : word
+            guard let def = unit(name) else { return nil }
+            units.append(def)
         }
 
         guard let from = units.first, units.count <= 2 else { return nil }
         let to: UnitDef
         if units.count == 2 {
             to = units[1]
-        } else if let c = from.counterpart, let u = unit(c) {
-            to = u
+        } else if let counterpart = from.counterpart, let def = unit(counterpart) {
+            to = def
         } else {
             return nil
         }

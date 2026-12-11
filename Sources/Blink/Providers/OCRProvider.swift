@@ -2,17 +2,18 @@ import AppKit
 import BlinkCore
 import Vision
 
-/// "ocr", "text from image": reads the text in the image on the clipboard (a ⌃⇧⌘4 screenshot) with
-/// Vision, on device. The text opens in the answer view; ↩ copies it.
 final class OCRProvider: Provider {
     private static let keywords = ["ocr", "text from image", "copy text", "scan text", "extract text", "recognize text"]
     static var icon: NSImage { Icons.tile("text.viewfinder", .systemPurple) }
+    private static let scoreFactor = 0.9
+    private static let lineSpacing: CGFloat = 3
+    private static let paragraphSpacing: CGFloat = 2
 
     func results(for query: String) -> [ResultItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2, let best = Self.keywords.compactMap({ FuzzyMatcher.score(q, $0) }).max() else { return [] }
-        let score = q.lowercased() == "ocr" ? 10_000 : best * 0.9
-        // Only the type list is checked here; the image is decoded on ↩.
+        let score = q.lowercased() == "ocr" ? ResultItem.topScore : best * Self.scoreFactor
+        // Only the type list is checked while typing; the image is decoded on Return.
         guard NSPasteboard.general.canReadItem(withDataConformingToTypes: [NSPasteboard.PasteboardType.png.rawValue,
                                                                           NSPasteboard.PasteboardType.tiff.rawValue]) else {
             return [ResultItem(title: "Copy Text from Image", subtitle: "No image on the clipboard — take one with ⌃⇧⌘4",
@@ -50,8 +51,8 @@ final class OCRProvider: Provider {
             }
             let lines = text.split(separator: "\n").count
             let style = NSMutableParagraphStyle()
-            style.lineSpacing = 3
-            style.paragraphSpacing = 2
+            style.lineSpacing = lineSpacing
+            style.paragraphSpacing = paragraphSpacing
             let attrs: [NSAttributedString.Key: Any] = [.font: AnswerView.bodyFont, .foregroundColor: NSColor.labelColor,
                                                         .paragraphStyle: style]
             return .init(body: NSAttributedString(string: text, attributes: attrs), copy: text,
@@ -59,7 +60,6 @@ final class OCRProvider: Provider {
         }
     }
 
-    /// Lines top to bottom; nil if Vision failed.
     static func recognize(_ image: CGImage) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {

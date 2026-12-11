@@ -2,10 +2,22 @@ import AppKit
 import BlinkCore
 import CoreServices
 
-/// `define` mode: the word's senses from the macOS dictionary, one per row. ↩ opens the whole entry
-/// in the answer view, ⇧↩ opens it in Dictionary.app.
 final class DefineProvider: Provider {
-    private var cache: (word: String, entry: DictionaryEntry?)?
+    private struct Lookup {
+        let word: String
+        let entry: DictionaryEntry?
+    }
+
+    private var cache: Lookup?
+    private static let maxRows = 20
+    private static let firstRowScore = 1000.0
+    private static let maxExamples = 3
+    private static let headingSize: CGFloat = 13
+    private static let lineSpacing: CGFloat = 2
+    private static let sectionGap: CGFloat = 10
+    private static let headingGap: CGFloat = 4
+    private static let senseIndent: CGFloat = 22
+    private static let subsenseIndent: CGFloat = 16
 
     func panelDidHide() { cache = nil }
 
@@ -20,16 +32,16 @@ final class DefineProvider: Provider {
                                perform: { _ in Self.openInDictionary(word); return .hide })]
         }
         let doc = Self.document(word, entry, icon: icon)
-        return entry.senses.prefix(20).enumerated().map { i, sense in
+        return entry.senses.prefix(Self.maxRows).enumerated().map { i, sense in
             var parts = [sense.partOfSpeech].filter { !$0.isEmpty }
-            if i == 0, let p = entry.pronunciation { parts.insert(p, at: 0) }
-            if let e = sense.example { parts.append("“\(e)”") }
+            if i == 0, let pronunciation = entry.pronunciation { parts.insert(pronunciation, at: 0) }
+            if let example = sense.example { parts.append("“\(example)”") }
             return ResultItem(
                 title: sense.definition,
                 subtitle: parts.joined(separator: " · "),
                 icon: .image(icon),
                 actionHint: "Read · ⇧↩ Dictionary",
-                score: 1000 - Double(i),
+                score: Self.firstRowScore - Double(i),
                 perform: { alternate in
                     guard !alternate else { Self.openInDictionary(word); return .hide }
                     return .document(doc)
@@ -43,7 +55,7 @@ final class DefineProvider: Provider {
         let raw = DCSCopyTextDefinition(nil, word as CFString, CFRange(location: 0, length: (word as NSString).length))?
             .takeRetainedValue() as String?
         let entry = raw.map(DictionaryEntry.parse)
-        cache = (word, entry)
+        cache = Lookup(word: word, entry: entry)
         return entry
     }
 
@@ -52,75 +64,80 @@ final class DefineProvider: Provider {
         if let url = URL(string: "dict://" + escaped) { NSWorkspace.shared.open(url) }
     }
 
-    // MARK: - Full entry
-
     private static func document(_ word: String, _ entry: DictionaryEntry, icon: NSImage) -> Document {
         Document(title: word, icon: icon, hint: "↩ Copy · ⇧↩ Dictionary · ⎋ Back",
                  alternate: { openInDictionary(word) },
                  load: { .init(body: page(entry), copy: plain(entry), status: "Dictionary") })
     }
 
-    /// Pronunciation, then each part of speech with numbered senses: italic examples under each,
-    /// refinements as bullets, the origin at the end.
     static func page(_ entry: DictionaryEntry) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let body = AnswerView.bodyFont
         let italic = NSFontManager.shared.convert(body, toHaveTrait: .italicFontMask)
-        func style(indent: CGFloat, hanging: CGFloat = 0, before: CGFloat = 0, after: CGFloat = 2) -> NSParagraphStyle {
-            let p = NSMutableParagraphStyle()
-            p.firstLineHeadIndent = indent
-            p.headIndent = indent + hanging
-            p.tabStops = [NSTextTab(textAlignment: .left, location: indent + hanging)]
-            p.lineSpacing = 2
-            p.paragraphSpacingBefore = before
-            p.paragraphSpacing = after
-            return p
+        let heading = NSFont.systemFont(ofSize: headingSize, weight: .semibold)
+        func line(_ text: String, _ font: NSFont, _ color: NSColor, _ style: NSParagraphStyle) {
+            out.append(NSAttributedString(string: text + "\n", attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
-        func line(_ s: String, _ font: NSFont, _ color: NSColor, _ p: NSParagraphStyle) {
-            out.append(NSAttributedString(string: s + "\n", attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p]))
-        }
-        let examples = { (s: DictionaryEntry.Sense, indent: CGFloat) in
-            guard !s.examples.isEmpty else { return }
-            line(s.examples.prefix(3).joined(separator: " · "), italic, .secondaryLabelColor, style(indent: indent, after: 4))
+        let examples = { (sense: DictionaryEntry.Sense, indent: CGFloat) in
+            guard !sense.examples.isEmpty else { return }
+            line(sense.examples.prefix(maxExamples).joined(separator: " · "), italic, .secondaryLabelColor,
+                 paragraph(indent: indent, after: headingGap))
         }
 
-        if let p = entry.pronunciation { line("/\(p)/", body, .secondaryLabelColor, style(indent: 0, after: 4)) }
-        var pos: String?
-        var n = 0
+        if let pronunciation = entry.pronunciation {
+            line("/\(pronunciation)/", body, .secondaryLabelColor, paragraph(indent: 0, after: headingGap))
+        }
+        var partOfSpeech: String?
+        var number = 0
         for sense in entry.senses {
-            if sense.partOfSpeech != pos {
-                pos = sense.partOfSpeech
-                n = 0
-                if let pos, !pos.isEmpty {
-                    line(pos, .systemFont(ofSize: 13, weight: .semibold), .secondaryLabelColor,
-                         style(indent: 0, before: out.length == 0 ? 0 : 10, after: 4))
+            if sense.partOfSpeech != partOfSpeech {
+                partOfSpeech = sense.partOfSpeech
+                number = 0
+                if let partOfSpeech, !partOfSpeech.isEmpty {
+                    line(partOfSpeech, heading, .secondaryLabelColor,
+                         paragraph(indent: 0, before: out.length == 0 ? 0 : sectionGap, after: headingGap))
                 }
             }
-            n += 1
-            line("\(n)\t" + sense.definition, body, .labelColor, style(indent: 0, hanging: 22))
-            examples(sense, 22)
+            number += 1
+            line("\(number)\t" + sense.definition, body, .labelColor, paragraph(indent: 0, hanging: senseIndent))
+            examples(sense, senseIndent)
             for sub in sense.subsenses {
-                line("•\t" + sub.definition, body, .labelColor, style(indent: 22, hanging: 16))
-                examples(sub, 38)
+                line("•\t" + sub.definition, body, .labelColor, paragraph(indent: senseIndent, hanging: subsenseIndent))
+                examples(sub, senseIndent + subsenseIndent)
             }
         }
         if let origin = entry.origin {
-            line("Origin", .systemFont(ofSize: 13, weight: .semibold), .secondaryLabelColor, style(indent: 0, before: 10, after: 4))
-            line(origin, body, .secondaryLabelColor, style(indent: 0))
+            line("Origin", heading, .secondaryLabelColor, paragraph(indent: 0, before: sectionGap, after: headingGap))
+            line(origin, body, .secondaryLabelColor, paragraph(indent: 0))
         }
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
         return out
     }
 
-    /// What ↩ copies: the numbered definitions as plain text.
+    private static func paragraph(indent: CGFloat, hanging: CGFloat = 0, before: CGFloat = 0,
+                                  after: CGFloat = 2) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = indent
+        style.headIndent = indent + hanging
+        style.tabStops = [NSTextTab(textAlignment: .left, location: indent + hanging)]
+        style.lineSpacing = lineSpacing
+        style.paragraphSpacingBefore = before
+        style.paragraphSpacing = after
+        return style
+    }
+
     static func plain(_ entry: DictionaryEntry) -> String {
         var lines: [String] = []
-        var pos: String?
-        var n = 0
-        for s in entry.senses {
-            if s.partOfSpeech != pos { pos = s.partOfSpeech; n = 0; lines.append(s.partOfSpeech) }
-            n += 1
-            lines.append("\(n). \(s.definition)")
+        var partOfSpeech: String?
+        var number = 0
+        for sense in entry.senses {
+            if sense.partOfSpeech != partOfSpeech {
+                partOfSpeech = sense.partOfSpeech
+                number = 0
+                lines.append(sense.partOfSpeech)
+            }
+            number += 1
+            lines.append("\(number). \(sense.definition)")
         }
         return lines.joined(separator: "\n")
     }

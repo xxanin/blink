@@ -1,18 +1,9 @@
 import Foundation
 
-/// What a script in ~/.config/blink/scripts says about itself in its leading comments:
-///
-///     #!/usr/bin/env bash
-///     # blink: Open project
-///     # keywords: code repo editor
-///     # icon: folder.fill blue
-///     # mode: output
-///
-/// Every line is optional; the title falls back to the file name ("open-project.sh" → "Open project").
 public struct ScriptHeader: Equatable {
     public enum Mode: String {
-        case silent // run in the background
-        case output // show what it prints
+        case silent
+        case output
     }
 
     public var title: String
@@ -26,8 +17,9 @@ public struct ScriptHeader: Equatable {
     public static func parse(_ text: String, fileName: String) -> ScriptHeader {
         var header = ScriptHeader(title: defaultTitle(fileName))
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).prefix(maxLines) {
-            guard let (key, value) = field(line) else { continue }
-            switch key {
+            guard let field = field(line) else { continue }
+            let value = field.value
+            switch field.key {
             case "blink": if !value.isEmpty { header.title = value }
             case "keywords":
                 header.keywords = value.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
@@ -42,8 +34,12 @@ public struct ScriptHeader: Equatable {
         return header
     }
 
-    /// "# key: value", "// key: value" or "-- key: value" → (key, value).
-    private static func field(_ line: Substring) -> (String, String)? {
+    private struct Field {
+        let key: String
+        let value: String
+    }
+
+    private static func field(_ line: Substring) -> Field? {
         var s = line.trimmingCharacters(in: .whitespaces)
         guard !s.hasPrefix("#!") else { return nil }
         guard let prefix = ["#", "//", "--"].first(where: { s.hasPrefix($0) }) else { return nil }
@@ -51,7 +47,7 @@ public struct ScriptHeader: Equatable {
         guard let colon = s.firstIndex(of: ":") else { return nil }
         let key = s[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
         guard !key.contains(" ") else { return nil }
-        return (key, s[s.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+        return Field(key: key, value: s[s.index(after: colon)...].trimmingCharacters(in: .whitespaces))
     }
 
     static func defaultTitle(_ fileName: String) -> String {

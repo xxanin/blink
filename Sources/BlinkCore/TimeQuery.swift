@@ -1,8 +1,6 @@
 import Foundation
 
-/// Parses "time in tokyo", "tokyo time", "15:00 nyc to warsaw", "3pm london", "9am in pst".
-/// A query needs either the word "time"/"now" or an explicit clock time ("15:00", "3pm"),
-/// so plain words like "tokyo" don't trigger it.
+/// A query needs the word "time"/"now" or a clock time ("15:00", "3pm"), so a plain "tokyo" doesn't trigger it.
 public struct TimeQuery {
     public struct Zone {
         public let tz: TimeZone
@@ -12,15 +10,20 @@ public struct TimeQuery {
     public let date: Date
     public let from: Zone
     public let to: Zone
-    /// False for "time in X" (current time), true for "15:00 X to Y".
     public let explicitTime: Bool
 
-    /// "7 h ahead of Warsaw", "3.5 h behind New York", "same time as London".
+    private struct ClockTime {
+        let hour: Int
+        let minute: Int
+    }
+
+    private static let secondsPerHour = 3600.0
+
     public var offsetDescription: String {
-        let diff = Double(to.tz.secondsFromGMT(for: date) - from.tz.secondsFromGMT(for: date)) / 3600
+        let diff = Double(to.tz.secondsFromGMT(for: date) - from.tz.secondsFromGMT(for: date)) / Self.secondsPerHour
         if diff == 0 { return "same time as \(from.name)" }
-        let h = abs(diff) == abs(diff).rounded() ? String(Int(abs(diff))) : String(format: "%g", abs(diff))
-        return "\(h) h \(diff > 0 ? "ahead of" : "behind") \(from.name)"
+        let hours = abs(diff) == abs(diff).rounded() ? String(Int(abs(diff))) : String(format: "%g", abs(diff))
+        return "\(hours) h \(diff > 0 ? "ahead of" : "behind") \(from.name)"
     }
 
     public static func parse(_ input: String, now: Date = Date(), local: TimeZone = .current) -> TimeQuery? {
@@ -34,14 +37,14 @@ public struct TimeQuery {
             keyword = true
             break
         }
-        if s.hasSuffix(" time") { s.removeLast(5); keyword = true }
+        let timeSuffix = " time"
+        if s.hasSuffix(timeSuffix) { s.removeLast(timeSuffix.count); keyword = true }
 
-        // Optional clock time at the start.
-        var clock: (h: Int, m: Int)?
+        var clock: ClockTime?
         let ns = s as NSString
-        if let m = clockRegex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) {
+        if let match = clockRegex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) {
             func group(_ i: Int) -> String? {
-                let r = m.range(at: i)
+                let r = match.range(at: i)
                 return r.location == NSNotFound ? nil : ns.substring(with: r)
             }
             var h = Int(group(1)!)!
@@ -54,14 +57,13 @@ public struct TimeQuery {
                 if ampm.hasPrefix("a"), h == 12 { h = 0 }
             }
             guard h < 24, minute < 60 else { return nil }
-            clock = (h, minute)
-            s = ns.substring(from: m.range.upperBound).trimmingCharacters(in: .whitespaces)
+            clock = ClockTime(hour: h, minute: minute)
+            s = ns.substring(from: match.range.upperBound).trimmingCharacters(in: .whitespaces)
         } else if s.hasPrefix("noon") || s.hasPrefix("midnight") {
-            clock = s.hasPrefix("noon") ? (12, 0) : (0, 0)
+            clock = ClockTime(hour: s.hasPrefix("noon") ? 12 : 0, minute: 0)
             s = String(s.drop(while: { $0 != " " })).trimmingCharacters(in: .whitespaces)
         }
 
-        // "<zoneA> to <zoneB>"; either side may be empty (= local).
         let words = s.split(separator: " ").map(String.init)
         let connectors: Set<String> = ["to", "in", "into", "=", "->", "=>", "at"]
         let left: String, right: String
@@ -84,8 +86,8 @@ public struct TimeQuery {
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = from.tz
             var c = cal.dateComponents([.year, .month, .day], from: now)
-            c.hour = clock.h
-            c.minute = clock.m
+            c.hour = clock.hour
+            c.minute = clock.minute
             guard let date = cal.date(from: c) else { return nil }
             return TimeQuery(date: date, from: from, to: to, explicitTime: true)
         }
@@ -96,16 +98,20 @@ public struct TimeQuery {
         return TimeQuery(date: now, from: localZone, to: to, explicitTime: false)
     }
 
-    // MARK: - Zones
-
     private static let clockRegex = try! NSRegularExpression(
         pattern: #"^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a|p)?(?=\s|$)"#)
 
     static func resolve(_ phrase: String) -> Zone? {
         guard let tz = zones[phrase] else { return nil }
-        let name = abbreviations.contains(phrase) ? phrase.uppercased()
-            : phrase.count <= 3 ? cityName(tz) : phrase.capitalized
-        return Zone(tz: tz, name: name)
+        return Zone(tz: tz, name: displayName(phrase, tz))
+    }
+
+    private static let shortAliasLength = 3
+
+    private static func displayName(_ phrase: String, _ tz: TimeZone) -> String {
+        if abbreviations.contains(phrase) { return phrase.uppercased() }
+        if phrase.count <= shortAliasLength { return cityName(tz) }
+        return phrase.capitalized
     }
 
     static func cityName(_ tz: TimeZone) -> String {

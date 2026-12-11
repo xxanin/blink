@@ -1,6 +1,5 @@
 import Foundation
 
-/// Word-level diff for showing what a "fix" changed.
 public enum WordDiff {
     public enum Part: Equatable {
         case same(String)
@@ -8,12 +7,10 @@ public enum WordDiff {
         case added(String)
     }
 
-    /// Diff of `old` → `new` by words (whitespace stays attached to the following word's run).
-    /// nil when the texts are too long to diff cheaply.
     public static func diff(_ old: String, _ new: String, maxCells: Int = 4_000_000) -> [Part]? {
         let a = tokens(old), b = tokens(new)
         guard a.count * b.count <= maxCells else { return nil }
-        // LCS table, filled from the end so the walk below goes forward.
+        // Filled from the end so the walk below goes forward.
         var lcs = [[Int32]](repeating: [Int32](repeating: 0, count: b.count + 1), count: a.count + 1)
         for i in stride(from: a.count - 1, through: 0, by: -1) {
             for j in stride(from: b.count - 1, through: 0, by: -1) {
@@ -42,12 +39,13 @@ public enum WordDiff {
         return parts
     }
 
-    /// "Hello, world." → ["Hello", ",", " ", "world", "."]: words, runs of whitespace, and each punctuation
-    /// mark on its own — so adding a period doesn't mark the whole word as changed.
+    /// Each punctuation mark is its own token, so adding a period doesn't mark the whole word as changed.
     static func tokens(_ s: String) -> [String] {
         enum Kind { case word, space, mark }
         func kind(_ ch: Character) -> Kind {
-            ch.isWhitespace ? .space : ch.isLetter || ch.isNumber || ch == "'" || ch == "’" ? .word : .mark
+            if ch.isWhitespace { return .space }
+            if ch.isLetter || ch.isNumber || ch == "'" || ch == "’" { return .word }
+            return .mark
         }
         var out: [String] = []
         var current = ""

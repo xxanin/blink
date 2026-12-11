@@ -1,44 +1,47 @@
 import AppKit
 import BlinkCore
 
-/// System Settings panes (opened by URL) and system commands (lock, sleep, restart…).
 final class SystemProvider: Provider {
     private struct Entry {
         let title: String
         let subtitle: String
         let keywords: [String]
-        /// Drawn per result (from the icon cache) so it follows light/dark changes.
+        // Drawn per result from the icon cache so it follows light/dark changes.
         let icon: () -> NSImage
         let hint: String
         let scoreFactor: Double
         let run: () -> Void
     }
 
+    private static let paneScoreFactor = 0.85
+    private static let commandScoreFactor = 0.9
+    // This list is long and noisy, so weak scattered matches ("saf" -> "diSplAy oFf") are dropped.
+    private static let minMatchScore = 200.0
+    private static let appleScriptUserCancelled = -128
+    private static let appleScriptNotAuthorized = -1743
+
     private lazy var entries: [Entry] = Self.panes.map { p in
         Entry(title: p.title, subtitle: p.anchor == nil ? "System Settings" : "Privacy & Security",
-              keywords: p.keywords, icon: { Self.icon(for: p) }, hint: "Open", scoreFactor: 0.85,
+              keywords: p.keywords, icon: { Self.icon(for: p) }, hint: "Open", scoreFactor: Self.paneScoreFactor,
               run: { Self.openPane(p.id, anchor: p.anchor) })
     } + Self.commands.map { c in
         Entry(title: c.title, subtitle: "System", keywords: c.keywords,
-              icon: { Icons.tile(c.symbol, c.color) }, hint: c.hint, scoreFactor: 0.9, run: c.run)
+              icon: { Icons.tile(c.symbol, c.color) }, hint: c.hint, scoreFactor: Self.commandScoreFactor, run: c.run)
     }
 
     func results(for query: String) -> [ResultItem] {
         guard query.count >= 2 else { return [] }
         return entries.compactMap { e in
             let scores = ([e.title] + e.keywords).compactMap { FuzzyMatcher.score(query, $0) }
-            // Drop weak scattered matches ("saf" → "diSplAy oFf") — this list is long and noisy.
-            guard let best = scores.max(), best >= 200 else { return nil }
+            guard let best = scores.max(), best >= Self.minMatchScore else { return nil }
             return ResultItem(title: e.title, subtitle: e.subtitle, icon: .image(e.icon()), actionHint: e.hint,
                               score: best * e.scoreFactor, id: e.title, perform: { _ in
-                                  // Run after the panel is gone (matters for lock/sleep/screen saver).
+                                  // After the panel is gone: lock, sleep and screen saver need that.
                                   DispatchQueue.main.async(execute: e.run)
                                   return .hide
                               })
         }
     }
-
-    // MARK: - Settings panes
 
     private struct Pane {
         let title: String
@@ -51,19 +54,18 @@ final class SystemProvider: Provider {
 
     private static func openPane(_ id: String, anchor: String?) {
         let url = "x-apple.systempreferences:\(id)" + (anchor.map { "?\($0)" } ?? "")
-        // The async variant: plain open(_:) blocks the main thread on LaunchServices for ~130 ms, freezing the exit fade.
+        // Plain open(_:) blocks the main thread on LaunchServices for ~130 ms and freezes the exit fade.
         if let u = URL(string: url) { NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration()) { _, _ in } }
     }
 
     private static let privacy = "com.apple.settings.PrivacySecurity.extension"
 
-    /// The pane's own icon from System Settings; privacy sub-panes and unknown panes get a symbol tile.
     private static func icon(for p: Pane) -> NSImage {
         guard p.anchor == nil, let path = paneBundles[p.id] else { return Icons.tile(p.symbol, p.color) }
         return Icons.file(path)
     }
 
-    /// Settings pane bundle id → its .appex (file names don't follow from the ids).
+    // The .appex file names don't follow from the bundle ids, so map them by reading each Info.plist.
     private static let paneBundles: [String: String] = {
         let dir = "/System/Library/ExtensionKit/Extensions"
         var map: [String: String] = [:]
@@ -160,7 +162,6 @@ final class SystemProvider: Provider {
              color: .systemGray, keywords: ["scroll direction", "tracking speed"]),
         Pane(title: "Printers & Scanners", id: "com.apple.Print-Scan-Settings.extension", symbol: "printer.fill",
              color: .systemGray),
-        // Privacy sub-panes
         Pane(title: "Full Disk Access", id: privacy, symbol: "externaldrive.fill", color: .systemBlue,
              anchor: "Privacy_AllFiles"),
         Pane(title: "Screen Recording", id: privacy, symbol: "record.circle", color: .systemRed,
@@ -181,8 +182,6 @@ final class SystemProvider: Provider {
              anchor: "Privacy_FilesAndFolders"),
     ]
 
-    // MARK: - Commands
-
     private struct Command {
         let title: String
         let symbol: String
@@ -200,7 +199,7 @@ final class SystemProvider: Provider {
                 run: { run("/usr/bin/pmset", "displaysleepnow") }),
         Command(title: "Start Screen Saver", symbol: "tv", color: .systemCyan,
                 run: { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app")) }),
-        // These loginwindow events show the standard macOS confirmation dialog.
+        // These loginwindow events show the standard confirmation dialog.
         Command(title: "Restart", symbol: "arrow.clockwise", color: .systemOrange, keywords: ["reboot"], hint: "Restart…",
                 run: { appleScript("tell application \"loginwindow\" to «event aevtrrst»") }),
         Command(title: "Shut Down", symbol: "power", color: .systemRed, keywords: ["shutdown", "power off", "turn off"],
@@ -226,7 +225,7 @@ final class SystemProvider: Provider {
         try? p.run()
     }
 
-    /// Same call the menu bar's Lock Screen item uses (private login.framework).
+    // The menu bar's Lock Screen item uses this private login.framework call.
     private static func lockScreen() {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
               let sym = dlsym(handle, "SACLockScreenImmediate") else {
@@ -249,15 +248,14 @@ final class SystemProvider: Provider {
         appleScript("tell application \"Finder\" to empty trash")
     }
 
-    /// Runs AppleScript; explains how to grant Automation permission if macOS refused it.
     private static func appleScript(_ source: String) {
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         guard let error, let code = error[NSAppleScript.errorNumber] as? Int else { return }
-        if code == -128 { return } // user cancelled the confirmation dialog
+        if code == appleScriptUserCancelled { return }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        if code == -1743 {
+        if code == appleScriptNotAuthorized {
             alert.messageText = "Blink isn't allowed to control this app"
             alert.informativeText = "Allow Blink in System Settings → Privacy & Security → Automation."
             alert.addButton(withTitle: "Open Settings")
@@ -270,14 +268,12 @@ final class SystemProvider: Provider {
         }
     }
 
-    /// Debug: SF Symbols that don't exist on this macOS (would render as empty tiles).
     static func missingSymbols() -> [String] {
         (panes.map(\.symbol) + commands.map(\.symbol)).filter {
             NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil
         }
     }
 
-    /// Debug: panes falling back to a symbol tile because no Settings extension was found.
     static func panesWithoutIcon() -> [String] {
         panes.filter { $0.anchor == nil && paneBundles[$0.id] == nil }.map(\.title)
     }

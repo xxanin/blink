@@ -1,6 +1,5 @@
 import Foundation
 
-/// Parses queries like "100 usd to eur", "100$ in €", "€50", "2,5 euro rub", "100 gbp".
 public struct CurrencyQuery: Equatable {
     public var amount: Double
     public var from: String
@@ -29,9 +28,6 @@ public struct CurrencyQuery: Equatable {
 
     static let connectors: Set<String> = ["to", "in", "into", "as", "=", ">", "->", "=>"]
 
-    /// - Parameters:
-    ///   - known: ISO codes the rate source supports (uppercase).
-    ///   - defaultTarget: used when the query names only a source currency.
     public static func parse(_ input: String, known: Set<String>, defaultTarget: String) -> CurrencyQuery? {
         var s = Substring(input.trimmingCharacters(in: .whitespaces).lowercased())
         guard !s.isEmpty else { return nil }
@@ -42,12 +38,10 @@ public struct CurrencyQuery: Equatable {
             s = s.dropFirst().drop(while: { $0 == " " })
         }
 
-        // Amount
         let numberChars = s.prefix(while: { $0.isNumber || $0 == "." || $0 == "," || $0 == "_" })
         guard numberChars.contains(where: \.isNumber), let amount = parseAmount(String(numberChars)) else { return nil }
         s = s.dropFirst(numberChars.count)
 
-        // Remaining words; currency symbols become their own words ("100$" → "100", "$").
         var rest = ""
         for ch in s {
             if symbols[ch] != nil { rest += " \(ch) " } else { rest.append(ch) }
@@ -75,24 +69,22 @@ public struct CurrencyQuery: Equatable {
         return nil
     }
 
-    /// Accepts "1,000.50", "1.000,50", "2,5", "1_000".
+    private static let maxDecimalDigits = 2
+
     static func parseAmount(_ raw: String) -> Double? {
         var s = raw.replacingOccurrences(of: "_", with: "")
         let hasDot = s.contains("."), hasComma = s.contains(",")
         if hasDot && hasComma {
-            // Whichever separator comes last is the decimal one.
-            if s.lastIndex(of: ",")! > s.lastIndex(of: ".")! {
+            let commaIsDecimal = s.lastIndex(of: ",")! > s.lastIndex(of: ".")!
+            if commaIsDecimal {
                 s = s.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
             } else {
                 s = s.replacingOccurrences(of: ",", with: "")
             }
         } else if hasComma {
             let parts = s.split(separator: ",", omittingEmptySubsequences: false)
-            if parts.count == 2, parts[1].count <= 2 {
-                s = s.replacingOccurrences(of: ",", with: ".") // decimal comma
-            } else {
-                s = s.replacingOccurrences(of: ",", with: "") // thousands
-            }
+            let commaIsDecimal = parts.count == 2 && parts[1].count <= maxDecimalDigits
+            s = s.replacingOccurrences(of: ",", with: commaIsDecimal ? "." : "")
         }
         return Double(s)
     }

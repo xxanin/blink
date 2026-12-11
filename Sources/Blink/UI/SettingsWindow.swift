@@ -2,7 +2,18 @@ import AppKit
 import BlinkCore
 
 final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
-    /// Called with the new combo; returns false if it couldn't be registered.
+    private static let googleBackendIndex = 1
+    private static let smallFontSize: CGFloat = 11
+    private static let statusWidth: CGFloat = 340
+    private static let rowSpacing: CGFloat = 12
+    private static let columnSpacing: CGFloat = 10
+    private static let verticalInset: CGFloat = 24
+    private static let horizontalInset: CGFloat = 30
+    private static let contentWidth: CGFloat = 440
+    private static let recorderWidth: CGFloat = 160
+    private static let keyFieldWidth: CGFloat = 260
+    private static let wideFieldWidth: CGFloat = 300
+
     var onHotkeyChange: (KeyCombo) -> Bool = { _ in true }
     var onRecordingChange: (Bool) -> Void = { _ in }
 
@@ -35,7 +46,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         recorder.combo = Settings.hotkey
         reloadCurrencies()
         reloadInputSources()
-        backendPopup.selectItem(at: Settings.aiBackend == .google ? 1 : 0)
+        backendPopup.selectItem(at: Settings.aiBackend == .google ? Self.googleBackendIndex : 0)
         keyField.stringValue = Settings.googleAPIKey
         reloadModels()
         reloadSearchEngine()
@@ -79,7 +90,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         searchPopup.target = self
         searchPopup.action = #selector(searchEngineChanged)
         searchField.placeholderString = "https://example.com/search?q=%s"
-        searchField.font = .systemFont(ofSize: 11)
+        searchField.font = .systemFont(ofSize: Self.smallFontSize)
         searchField.delegate = self
         selectionCheckbox.target = self
         selectionCheckbox.action = #selector(selectionChanged)
@@ -96,15 +107,15 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginChanged)
 
-        status.font = .systemFont(ofSize: 11)
+        status.font = .systemFont(ofSize: Self.smallFontSize)
         status.lineBreakMode = .byWordWrapping
         status.maximumNumberOfLines = 2
-        status.preferredMaxLayoutWidth = 340
+        status.preferredMaxLayoutWidth = Self.statusWidth
 
         let credit = NSTextField(labelWithAttributedString: NSAttributedString(
             string: "Rates by Exchange Rate API",
             attributes: [.link: URL(string: "https://www.exchangerate-api.com")!,
-                         .font: NSFont.systemFont(ofSize: 11)]))
+                         .font: NSFont.systemFont(ofSize: Self.smallFontSize)]))
         credit.isSelectable = true
 
         let grid = NSGridView(views: [
@@ -123,24 +134,24 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             [NSGridCell.emptyContentView, status],
             [NSGridCell.emptyContentView, credit],
         ])
-        grid.rowSpacing = 12
-        grid.columnSpacing = 10
+        grid.rowSpacing = Self.rowSpacing
+        grid.columnSpacing = Self.columnSpacing
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
-        recorder.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        recorder.widthAnchor.constraint(equalToConstant: Self.recorderWidth).isActive = true
 
         grid.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
         content.addSubview(grid)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-            grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
-            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 30),
-            grid.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -30),
-            content.widthAnchor.constraint(equalToConstant: 440),
-            modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
-            keyField.widthAnchor.constraint(equalToConstant: 260),
-            searchField.widthAnchor.constraint(equalToConstant: 300),
+            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: Self.verticalInset),
+            grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -Self.verticalInset),
+            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.horizontalInset),
+            grid.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -Self.horizontalInset),
+            content.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+            modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: Self.wideFieldWidth),
+            keyField.widthAnchor.constraint(equalToConstant: Self.keyFieldWidth),
+            searchField.widthAnchor.constraint(equalToConstant: Self.wideFieldWidth),
         ])
         window?.contentView = content
     }
@@ -163,24 +174,22 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         currencyPopup.selectItem(withTitle: Settings.defaultCurrency)
     }
 
-    /// "Don't change" plus the enabled layouts; the item's representedObject is the source ID.
     private func reloadInputSources() {
         inputPopup.removeAllItems()
         inputPopup.addItem(withTitle: "Don't change")
         inputPopup.lastItem?.representedObject = ""
-        for src in InputSource.available {
-            inputPopup.addItem(withTitle: src.name)
-            inputPopup.lastItem?.representedObject = src.id
+        for source in InputSource.available {
+            inputPopup.addItem(withTitle: source.name)
+            inputPopup.lastItem?.representedObject = source.id
         }
-        let i = inputPopup.itemArray.firstIndex { $0.representedObject as? String == Settings.inputSource }
-        inputPopup.selectItem(at: i ?? 0)
+        let index = inputPopup.itemArray.firstIndex { $0.representedObject as? String == Settings.inputSource }
+        inputPopup.selectItem(at: index ?? 0)
     }
 
     @objc private func inputSourceChanged() {
         Settings.inputSource = inputPopup.selectedItem?.representedObject as? String ?? ""
     }
 
-    /// Models llama-server offers (the current choice stays listed even if it is off), or the Google models.
     private func reloadModels() {
         let google = Settings.aiBackend == .google
         keyField.isEnabled = google
@@ -204,7 +213,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     @objc private func backendChanged() {
-        Settings.aiBackend = backendPopup.indexOfSelectedItem == 1 ? .google : .local
+        Settings.aiBackend = backendPopup.indexOfSelectedItem == Self.googleBackendIndex ? .google : .local
         AI.backend.refreshStatus()
         reloadModels()
     }
@@ -230,17 +239,18 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func selectSearchPreset() {
-        let i = SearchEngine.presets.firstIndex { $0.template == Settings.searchEngine.template }
-        searchPopup.selectItem(at: i ?? SearchEngine.presets.count) // "Custom"
+        let index = SearchEngine.presets.firstIndex { $0.template == Settings.searchEngine.template }
+        let customIndex = SearchEngine.presets.count
+        searchPopup.selectItem(at: index ?? customIndex)
     }
 
     @objc private func searchEngineChanged() {
-        let i = searchPopup.indexOfSelectedItem
-        if SearchEngine.presets.indices.contains(i) {
-            Settings.searchEngine = SearchEngine.presets[i]
+        let index = searchPopup.indexOfSelectedItem
+        if SearchEngine.presets.indices.contains(index) {
+            Settings.searchEngine = SearchEngine.presets[index]
             searchField.stringValue = Settings.searchEngine.template
         } else {
-            window?.makeFirstResponder(searchField) // "Custom": edit the URL template
+            window?.makeFirstResponder(searchField)
         }
     }
 
@@ -275,8 +285,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 }
 
-/// Click, then press a key combination (with at least one of ⌘ ⌥ ⌃, or an F-key).
 final class HotkeyRecorder: NSButton {
+    private static let escapeKeyCode: UInt16 = 53
+
     var combo = Settings.hotkey { didSet { refreshTitle() } }
     var onCapture: (KeyCombo) -> Void = { _ in }
     var onRecordingChange: (Bool) -> Void = { _ in }
@@ -306,7 +317,7 @@ final class HotkeyRecorder: NSButton {
         recording = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if event.keyCode == 53 { self.stop(); return nil } // Esc cancels
+            if event.keyCode == Self.escapeKeyCode { self.stop(); return nil }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let label = KeyCombo.label(for: event)
             let isFunctionKey = label.count > 1 && label.hasPrefix("F")

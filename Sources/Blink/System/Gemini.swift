@@ -1,10 +1,9 @@
 import Foundation
 
-/// Google AI Studio (Gemini API) client: streaming generateContent over SSE.
 final class Gemini: AIBackend {
     static let shared = Gemini()
 
-    /// Models offered in Settings — both accept thinkingLevel "minimal", which keeps replies instant.
+    // Both accept thinkingLevel "minimal", which keeps replies instant.
     static let models = ["gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"]
 
     enum Failure: LocalizedError {
@@ -30,11 +29,16 @@ final class Gemini: AIBackend {
 
     private let base = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/")!
     private var lastWarmUp = Date.distantPast
+    private static let chunkTimeout: TimeInterval = 60 // image requests sometimes queue for 20-35 s on the free tier
+    private static let requestTimeout: TimeInterval = 300
+    private static let warmUpTimeout: TimeInterval = 5
+    private static let warmUpInterval: TimeInterval = 30
+    private static let temperature = 0.3
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 60 // image requests sometimes queue for 20–35 s on the free tier
-        c.timeoutIntervalForResource = 300
+        c.timeoutIntervalForRequest = Gemini.chunkTimeout
+        c.timeoutIntervalForResource = Gemini.requestTimeout
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.waitsForConnectivity = false
         return URLSession(configuration: c)
@@ -44,17 +48,17 @@ final class Gemini: AIBackend {
         status = Settings.googleAPIKey.isEmpty ? .unavailable : .available
     }
 
-    /// Opens the TLS connection ahead of time, so ↩ only pays for generation. Throttled to once per 30 s.
+    // Opens the TLS connection ahead of time, so Return only pays for generation.
     func warmUp() {
         let key = Settings.googleAPIKey
-        guard !key.isEmpty, Date().timeIntervalSince(lastWarmUp) > 30 else { return }
+        guard !key.isEmpty, Date().timeIntervalSince(lastWarmUp) > Self.warmUpInterval else { return }
         lastWarmUp = Date()
-        var req = URLRequest(url: base.appendingPathComponent(model), timeoutInterval: 5)
+        var req = URLRequest(url: base.appendingPathComponent(model), timeoutInterval: Self.warmUpTimeout)
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         session.dataTask(with: req).resume()
     }
 
-    /// Gemini models can fetch web pages themselves (url_context tool); Gemma on AI Studio can't.
+    // Gemini models can fetch web pages themselves with the url_context tool; Gemma on AI Studio can't.
     var canReadURLs: Bool { !model.hasPrefix("gemma") }
 
     func chat(system: String, prompt: String, image: Data?, maxTokens: Int,
@@ -64,7 +68,6 @@ final class Gemini: AIBackend {
              onText: onText, completion: completion)
     }
 
-    /// `readURLs`: let the model fetch the pages linked in the prompt.
     func chat(system: String, prompt: String, image: Data? = nil, maxTokens: Int, readURLs: Bool,
               onText: @escaping (String) -> Void,
               completion: @escaping (Result<Void, Error>) -> Void) -> Task<Void, Never> {
@@ -75,7 +78,7 @@ final class Gemini: AIBackend {
         let model = model
         var body: [String: Any] = [
             "generationConfig": [
-                "temperature": 0.3,
+                "temperature": Self.temperature,
                 "maxOutputTokens": maxTokens,
                 "thinkingConfig": ["thinkingLevel": "minimal"],
             ],
@@ -83,7 +86,7 @@ final class Gemini: AIBackend {
         if readURLs { body["tools"] = [["url_context": [String: Any]()]] }
         var parts: [[String: Any]] = []
         if let image { parts.append(["inline_data": ["mime_type": "image/jpeg", "data": image.base64EncodedString()]]) }
-        // Gemma on AI Studio has no system role — prepend the instructions instead.
+        // Gemma on AI Studio has no system role, so the instructions go before the prompt.
         if model.hasPrefix("gemma") {
             parts.append(["text": system + "\n\n" + prompt])
         } else {
@@ -131,8 +134,8 @@ final class Gemini: AIBackend {
     }
 
     private static func map(_ error: Error) -> Error {
-        guard let u = error as? URLError else { return error }
-        switch u.code {
+        guard let urlError = error as? URLError else { return error }
+        switch urlError.code {
         case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet, .dnsLookupFailed:
             return Failure.offline
         case .timedOut:

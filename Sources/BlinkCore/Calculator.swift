@@ -1,34 +1,27 @@
 import Foundation
 
-/// Small recursive-descent expression evaluator.
-///
-///     expr    := term (('+' | '-') term)*
-///     term    := unary (('*' | '/' | '%') unary)*
-///     unary   := ('-' | '+') unary | power
-///     power   := postfix ('^' unary)?          // right-assoc, -2^2 == -4
-///     postfix := primary ('!')?
-///     primary := number | '(' expr ')' | ident | ident '(' args ')'
 public enum Calculator {
     public enum Error: Swift.Error { case syntax, unknown, domain }
 
-    /// Returns a value only for inputs that look like math (more than a single
-    /// number or name) so plain words and numbers don't trigger it.
+    private static let largestFiniteFactorial = 170.0
+
     public static func evaluateIfExpression(_ input: String) -> Double? {
-        guard let tokens = try? tokenize(input), tokens.count >= 2 else { return nil }
-        // A lone signed number ("-5") isn't worth showing as a result.
-        if tokens.count == 2, case .op(let o) = tokens[0], o == "-" || o == "+" { return nil }
-        guard let v = try? evaluate(input), v.isFinite else { return nil }
-        return v
+        guard let tokens = try? tokenize(input), tokens.count >= 2, !isLoneSignedNumber(tokens) else { return nil }
+        guard let value = try? evaluate(input), value.isFinite else { return nil }
+        return value
+    }
+
+    private static func isLoneSignedNumber(_ tokens: [Token]) -> Bool {
+        guard tokens.count == 2, case .op(let sign) = tokens[0] else { return false }
+        return sign == "-" || sign == "+"
     }
 
     public static func evaluate(_ input: String) throws -> Double {
-        var p = Parser(tokens: try tokenize(input))
-        let v = try p.expr()
-        guard p.atEnd else { throw Error.syntax }
-        return v
+        var parser = Parser(tokens: try tokenize(input))
+        let value = try parser.expr()
+        guard parser.atEnd else { throw Error.syntax }
+        return value
     }
-
-    // MARK: - Lexer
 
     enum Token: Equatable {
         case num(Double), ident(String), op(Character), lparen, rparen, comma
@@ -48,7 +41,6 @@ public enum Calculator {
                     if chars[j] != "_" { str.append(chars[j]) }
                     j += 1
                 }
-                // scientific notation: 1e3, 2.5e-4
                 if j < chars.count, chars[j] == "e" || chars[j] == "E" {
                     var k = j + 1
                     if k < chars.count, chars[k] == "-" || chars[k] == "+" { k += 1 }
@@ -70,7 +62,6 @@ public enum Calculator {
                     name.append(chars[j]); j += 1
                 }
                 let lower = name.lowercased()
-                // "2x3" → 2 * 3 ; standalone "x" is multiplication too
                 if lower == "x", let last = out.last, case .num = last {
                     out.append(.op("*"))
                 } else {
@@ -93,8 +84,6 @@ public enum Calculator {
         }
         return out
     }
-
-    // MARK: - Parser
 
     struct Parser {
         let tokens: [Token]
@@ -126,15 +115,15 @@ public enum Calculator {
                     case "/": v /= r
                     default: v = v.truncatingRemainder(dividingBy: r)
                     }
-                } else if startsPrimary(peek) {
-                    v *= try unary() // implicit multiplication: 2(3+4), 2pi
+                } else if startsImplicitFactor(peek) {
+                    v *= try unary()
                 } else {
                     return v
                 }
             }
         }
 
-        func startsPrimary(_ t: Token?) -> Bool {
+        func startsImplicitFactor(_ t: Token?) -> Bool {
             switch t {
             case .lparen?, .ident?: return true
             default: return false
@@ -150,6 +139,7 @@ public enum Calculator {
             return try power()
         }
 
+        /// Right-associative and tighter than unary minus: -2^2 == -4.
         mutating func power() throws -> Double {
             let base = try postfix()
             if case .op("^")? = peek {
@@ -163,7 +153,7 @@ public enum Calculator {
             var v = try primary()
             while case .op("!")? = peek {
                 pos += 1
-                guard v >= 0, v <= 170, v == v.rounded() else { throw Error.domain }
+                guard v >= 0, v <= largestFiniteFactorial, v == v.rounded() else { throw Error.domain }
                 v = (1...max(1, Int(v))).reduce(1.0) { $0 * Double($1) }
             }
             return v
@@ -199,8 +189,8 @@ public enum Calculator {
             }
         }
 
-        func call(_ name: String, _ a: [Double]) throws -> Double {
-            func one() throws -> Double { guard a.count == 1 else { throw Error.syntax }; return a[0] }
+        func call(_ name: String, _ args: [Double]) throws -> Double {
+            func one() throws -> Double { guard args.count == 1 else { throw Error.syntax }; return args[0] }
             switch name {
             case "sqrt": return sqrt(try one())
             case "cbrt": return cbrt(try one())
@@ -213,17 +203,17 @@ public enum Calculator {
             case "atan": return atan(try one())
             case "ln": return log(try one())
             case "log":
-                if a.count == 2 { return log(a[0]) / log(a[1]) }
+                if args.count == 2 { return log(args[0]) / log(args[1]) }
                 return log10(try one())
             case "log2": return log2(try one())
             case "exp": return exp(try one())
             case "floor": return floor(try one())
             case "ceil": return ceil(try one())
             case "round":
-                if a.count == 2 { let m = pow(10, a[1]); return (a[0] * m).rounded() / m }
+                if args.count == 2 { let scale = pow(10, args[1]); return (args[0] * scale).rounded() / scale }
                 return (try one()).rounded()
-            case "min": guard let m = a.min() else { throw Error.syntax }; return m
-            case "max": guard let m = a.max() else { throw Error.syntax }; return m
+            case "min": guard let smallest = args.min() else { throw Error.syntax }; return smallest
+            case "max": guard let largest = args.max() else { throw Error.syntax }; return largest
             default: throw Error.unknown
             }
         }

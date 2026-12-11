@@ -1,7 +1,5 @@
 import Foundation
 
-/// AI queries: "? question" asks the model; transform keywords ("fix", "formal", "translate pl", …)
-/// rewrite the selected or copied text; "> instruction" applies any instruction to it.
 public enum AIQuery: Equatable {
     case ask(String)
     case transform(Transform)
@@ -49,7 +47,6 @@ public struct Transform: Equatable {
     }
 
     public let kind: Kind
-    /// Target language for `.translate` (English name, e.g. "Polish"); nil = automatic.
     public let language: String?
 
     public init(kind: Kind, language: String? = nil) {
@@ -62,7 +59,6 @@ public struct Transform: Equatable {
         return "Translate to \(language ?? "English")"
     }
 
-    /// Exact keyword match: "fix", "summary", "translate pl", "tr german".
     static func parse(_ s: String) -> Transform? {
         let words = s.lowercased().split(separator: " ").map(String.init)
         guard let first = words.first,
@@ -80,7 +76,6 @@ public struct Transform: Equatable {
         no quotes around it, no notes. Preserve line breaks, lists and formatting unless told otherwise.
         """
 
-    /// - Parameter fallbackLanguage: used by automatic translation when the text is already English.
     public func instruction(fallbackLanguage: String) -> String {
         switch kind {
         case .fix: return "Fix grammar, spelling and punctuation. Keep the original language, tone and meaning."
@@ -100,21 +95,22 @@ public struct Transform: Equatable {
         "\(instruction(fallbackLanguage: fallbackLanguage))\n\nText:\n\(text)"
     }
 
-    /// Instruction when the input is an image (a copied screenshot); nil for text-only transforms.
     public func imageInstruction(fallbackLanguage: String) -> String? {
         switch kind {
         case .explain: return "Explain what this image shows, in a few sentences. If it's an error or a dialog, say what it means and how to fix it."
         case .summarize: return "Summarize the text in this image in one to three sentences."
         case .translate:
-            let target = language.map { "to \($0)" }
-                ?? (fallbackLanguage == "English" ? "to English"
-                    : "to English (or to \(fallbackLanguage) if it's already in English)")
+            let target = language.map { "to \($0)" } ?? Self.automaticImageTarget(fallbackLanguage: fallbackLanguage)
             return "Translate all the text in this image \(target). Output only the translation."
         case .fix, .formal, .casual, .shorter: return nil
         }
     }
 
-    /// For an image there's no text to keep the format of — just answer.
+    private static func automaticImageTarget(fallbackLanguage: String) -> String {
+        if fallbackLanguage == "English" { return "to English" }
+        return "to English (or to \(fallbackLanguage) if it's already in English)"
+    }
+
     public static let imageSystemPrompt = """
         You help with an image the user copied (usually a screenshot) on a Mac. Be correct and brief: \
         a few short sentences, macOS-specific when it matters. No preamble, no notes about the image quality.
@@ -132,7 +128,6 @@ public enum Languages {
         "be": "Belarusian", "ka": "Georgian", "lt": "Lithuanian", "lv": "Latvian", "et": "Estonian",
     ]
 
-    /// "pl" → "Polish", "german" → "German", "esperanto" → "Esperanto"; nil for junk.
     public static func name(for word: String) -> String? {
         let w = word.lowercased()
         if let n = codes[w] { return n }
@@ -141,26 +136,20 @@ public enum Languages {
     }
 }
 
-/// Helpers for model output: split fenced code blocks, decide what to copy.
 public enum AnswerText {
     public enum Segment: Equatable {
         case text(String)
         case code(String)
     }
 
-    /// Splits on ``` fences. An unclosed fence (still streaming) is treated as code.
+    /// An unclosed fence (still streaming) counts as code.
     public static func segments(_ s: String) -> [Segment] {
         var out: [Segment] = []
         var inCode = false
         for (i, part) in s.components(separatedBy: "```").enumerated() {
             if i > 0 { inCode.toggle() }
             if inCode {
-                // Drop the language tag line ("bash\n…").
-                var body = Substring(part)
-                if let nl = body.firstIndex(of: "\n"), !body[..<nl].contains(" ") {
-                    body = body[body.index(after: nl)...]
-                }
-                let code = body.trimmingCharacters(in: .newlines)
+                let code = droppingLanguageTag(part).trimmingCharacters(in: .newlines)
                 if !code.isEmpty { out.append(.code(code)) }
             } else if !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 out.append(.text(part.trimmingCharacters(in: .newlines)))
@@ -169,8 +158,12 @@ public enum AnswerText {
         return out
     }
 
-    /// What ↩ copies: the code if the answer is a single code block (+ optional prose),
-    /// otherwise the whole answer without fences.
+    private static func droppingLanguageTag(_ block: String) -> Substring {
+        let body = Substring(block)
+        guard let newline = body.firstIndex(of: "\n"), !body[..<newline].contains(" ") else { return body }
+        return body[body.index(after: newline)...]
+    }
+
     public static func copyText(_ s: String) -> String {
         let segs = segments(s)
         let codes = segs.compactMap { if case .code(let c) = $0 { return c } else { return nil } }
@@ -188,19 +181,16 @@ public enum AnswerText {
     }
 }
 
-/// The ask prompt lets the model reply `SEARCH: <title> | <title>` instead of answering, when the answer
-/// needs information newer than its training data. Blink then reads those Wikipedia articles and asks again.
+/// The model replies `SEARCH: <title> | <title>` when it needs newer information than its training data.
 public enum SearchDirective {
     static let marker = "SEARCH"
 
-    /// True while a streamed reply could still turn out to be a directive — hold it back until it can't.
+    /// A streamed reply is held back while it could still turn out to be a directive.
     public static func isPossible(_ reply: String) -> Bool {
         let s = trimmed(reply)
         return s.hasPrefix(marker) || marker.hasPrefix(s)
     }
 
-    /// Article titles from a complete reply ("SEARCH: A | B" → ["A", "B"]); nil if it isn't a directive.
-    /// A bare "SEARCH" gives an empty list (the caller falls back to the question).
     public static func titles(_ reply: String) -> [String]? {
         let s = trimmed(reply).trimmingCharacters(in: CharacterSet(charactersIn: "`").union(.whitespacesAndNewlines))
         guard s.hasPrefix(marker), !s.contains("\n") else { return nil }

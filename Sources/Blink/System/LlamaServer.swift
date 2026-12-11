@@ -1,7 +1,5 @@
 import Foundation
 
-/// Minimal client for a local llama.cpp `llama-server` in router mode: health check, warm-up and streaming chat
-/// over its OpenAI-compatible API.
 final class LlamaServer: AIBackend {
     static let shared = LlamaServer()
 
@@ -25,35 +23,39 @@ final class LlamaServer: AIBackend {
     var model: String { Settings.aiModel }
     var unavailableHint: String { "llama-server isn't running — ↩ to retry" }
     private var lastWarmUp = Date.distantPast
+    private static let defaultHost = "http://127.0.0.1:8080"
+    private static let chunkTimeout: TimeInterval = 120 // max gap between chunks; covers a cold model load
+    private static let requestTimeout: TimeInterval = 600
+    private static let healthTimeout: TimeInterval = 1
+    private static let listTimeout: TimeInterval = 2
+    private static let warmUpInterval: TimeInterval = 30
+    private static let temperature = 0.3
 
     private var base: URL {
-        URL(string: Settings.llamaHost) ?? URL(string: "http://127.0.0.1:8080")!
+        URL(string: Settings.llamaHost) ?? URL(string: Self.defaultHost)!
     }
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 120  // max gap between chunks; covers a cold model load
-        c.timeoutIntervalForResource = 600
+        c.timeoutIntervalForRequest = LlamaServer.chunkTimeout
+        c.timeoutIntervalForResource = LlamaServer.requestTimeout
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.waitsForConnectivity = false
         return URLSession(configuration: c)
     }()
 
-    // MARK: - Status & warm-up
-
     func refreshStatus() {
-        let req = URLRequest(url: base.appendingPathComponent("health"), timeoutInterval: 1)
+        let req = URLRequest(url: base.appendingPathComponent("health"), timeoutInterval: Self.healthTimeout)
         session.dataTask(with: req) { [weak self] _, resp, _ in
             let ok = (resp as? HTTPURLResponse)?.statusCode == 200
             DispatchQueue.main.async { self?.status = ok ? .available : .unavailable }
         }.resume()
     }
 
-    /// Gets the model loaded now, so it's ready by the time the user presses ↩. A one-token request rather than
-    /// `/models/load`, which refuses a model that's already running and doesn't wake a sleeping one.
-    /// Cheap if already loaded; throttled to once per 30 s.
+    // A one-token request rather than `/models/load`, which refuses a model that's already running
+    // and doesn't wake a sleeping one.
     func warmUp() {
-        guard status != .unavailable, Date().timeIntervalSince(lastWarmUp) > 30 else { return }
+        guard status != .unavailable, Date().timeIntervalSince(lastWarmUp) > Self.warmUpInterval else { return }
         lastWarmUp = Date()
         let req = jsonRequest("v1/chat/completions", [
             "model": model,
@@ -66,21 +68,19 @@ final class LlamaServer: AIBackend {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if error != nil { self.status = .unavailable }
-                if !ok { self.lastWarmUp = .distantPast } // retry next time
+                if !ok { self.lastWarmUp = .distantPast }
             }
         }.resume()
     }
 
-    /// Debug (--selftest): allow an immediate warm-up again.
     func resetWarmUpThrottle() { lastWarmUp = .distantPast }
 
-    /// Debug (--selftest): unloads the model so the next request starts cold.
     func unload(completion: @escaping () -> Void) {
         session.dataTask(with: jsonRequest("models/unload", ["model": model])) { _, _, _ in completion() }.resume()
     }
 
     func listModels(_ completion: @escaping ([String]) -> Void) {
-        let req = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: 2)
+        let req = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: Self.listTimeout)
         session.dataTask(with: req) { data, _, _ in
             let names = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["data"]
                 .flatMap { $0 as? [[String: Any]] }?
@@ -88,8 +88,6 @@ final class LlamaServer: AIBackend {
             DispatchQueue.main.async { completion(names.sorted()) }
         }.resume()
     }
-
-    // MARK: - Chat
 
     func chat(system: String, prompt: String, image: Data?, maxTokens: Int,
               onText: @escaping (String) -> Void,
@@ -106,10 +104,9 @@ final class LlamaServer: AIBackend {
             "stream": true,
             "reasoning_effort": "none",
             "messages": [["role": "system", "content": system], ["role": "user", "content": content]],
-            "temperature": 0.3,
+            "temperature": Self.temperature,
             "max_tokens": maxTokens,
         ])
-        // App-lifetime singleton: capturing self strongly is fine.
         return AI.stream(req, session: session,
                          httpError: { body, code in
                              Failure.server(LlamaServer.errorMessage(body) ?? "llama-server returned HTTP \(code).")
@@ -126,8 +123,6 @@ final class LlamaServer: AIBackend {
                          onFailure: { if case Failure.notRunning = $0 { self.status = .unavailable } },
                          onText: onText, completion: completion)
     }
-
-    // MARK: - Helpers
 
     private func jsonRequest(_ path: String, _ body: [String: Any]) -> URLRequest {
         var req = URLRequest(url: base.appendingPathComponent(path))
@@ -148,8 +143,8 @@ final class LlamaServer: AIBackend {
     }
 
     private static func map(_ error: Error) -> Error {
-        guard let u = error as? URLError else { return error }
-        switch u.code {
+        guard let urlError = error as? URLError else { return error }
+        switch urlError.code {
         case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
             return Failure.notRunning
         case .timedOut:

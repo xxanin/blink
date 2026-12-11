@@ -1,13 +1,18 @@
 import AppKit
 
-/// Icon loading with caching. File icons come from NSWorkspace (fast after first hit);
-/// symbol tiles are SF Symbols on a colored rounded square so they sit nicely next to app icons.
-/// Everything is cached as a single bitmap at the display's pixel size: a workspace icon keeps
-/// every size from 16 to 1024 px alive, and a drawing-handler image keeps its vector glyph data.
+// Icons are cached as one bitmap at the display's pixel size: a workspace icon keeps every size from 16 to
+// 1024 px alive, and a drawing-handler image keeps its vector glyph data.
 enum Icons {
+    private static let cacheLimit = 400
+    private static let glyphPointSize: CGFloat = 19
+    private static let secondaryGlyphAlpha: CGFloat = 0.3
+    private static let tileInset: CGFloat = 4.5
+    private static let tileCornerRadius: CGFloat = 8
+    private static let tileHighlight: CGFloat = 0.25
+
     private static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 400
+        c.countLimit = cacheLimit
         return c
     }()
     static let size = NSSize(width: 44, height: 44)
@@ -20,12 +25,11 @@ enum Icons {
         return img
     }
 
-    /// Baked bitmaps don't follow appearance changes (system colors, dark app icons), so cache per mode.
+    // Baked bitmaps don't follow appearance changes (system colors, dark app icons), so cache per mode.
     private static var appearanceKey: String {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
     }
 
-    /// Draws `image` once into a bitmap of exactly `size` points at the highest screen scale.
     private static func rasterize(_ image: NSImage) -> NSImage {
         let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
         let px = Int(size.width * scale)
@@ -50,21 +54,20 @@ enum Icons {
     static func tile(_ symbol: String, _ color: NSColor) -> NSImage {
         let key = "tile:\(appearanceKey):\(symbol):\(color.description)" as NSString
         if let img = cache.object(forKey: key) { return img }
-        // Secondary layer (e.g. the disc behind a checkmark) is faint so cut-out glyphs stay visible.
-        let config = NSImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
-            .applying(.init(paletteColors: [.white, .white.withAlphaComponent(0.3)]))
+        // The secondary layer (the disc behind a checkmark) is faint so cut-out glyphs stay visible.
+        let config = NSImage.SymbolConfiguration(pointSize: glyphPointSize, weight: .semibold)
+            .applying(.init(paletteColors: [.white, .white.withAlphaComponent(secondaryGlyphAlpha)]))
         let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         let img = NSImage(size: size, flipped: false) { rect in
-            // The size of an app icon's artwork within the same canvas.
-            let tile = rect.insetBy(dx: 4.5, dy: 4.5)
-            let path = NSBezierPath(roundedRect: tile, xRadius: 8, yRadius: 8)
-            NSGradient(starting: color.blended(withFraction: 0.25, of: .white) ?? color, ending: color)?
+            let tile = rect.insetBy(dx: tileInset, dy: tileInset)
+            let path = NSBezierPath(roundedRect: tile, xRadius: tileCornerRadius, yRadius: tileCornerRadius)
+            NSGradient(starting: color.blended(withFraction: tileHighlight, of: .white) ?? color, ending: color)?
                 .draw(in: path, angle: -90)
             if let glyph {
-                let g = glyph.size
-                glyph.draw(in: NSRect(x: rect.midX - g.width / 2, y: rect.midY - g.height / 2,
-                                      width: g.width, height: g.height))
+                let glyphSize = glyph.size
+                glyph.draw(in: NSRect(x: rect.midX - glyphSize.width / 2, y: rect.midY - glyphSize.height / 2,
+                                      width: glyphSize.width, height: glyphSize.height))
             }
             return true
         }

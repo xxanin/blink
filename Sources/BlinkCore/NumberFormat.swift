@@ -1,7 +1,7 @@
 import Foundation
 
 public enum NumberFormat {
-    // NumberFormatter is costly to create; keep one per configuration.
+    // NumberFormatter is costly to create.
     nonisolated(unsafe) private static var cache: [String: NumberFormatter] = [:]
     private static let lock = NSLock()
 
@@ -20,26 +20,33 @@ public enum NumberFormat {
         return f
     }
 
-    /// Human-readable result: grouping separators, trimmed trailing zeros,
-    /// scientific notation only for very large/small magnitudes.
+    private static let scientificAbove = 1e15
+    private static let scientificBelow = 1e-9
+
+    private static func needsScientific(_ magnitude: Double) -> Bool {
+        magnitude >= scientificAbove || magnitude < scientificBelow
+    }
+
     public static func display(_ v: Double, maxFractionDigits: Int = 10) -> String {
         if v == 0 { return "0" }
-        let mag = abs(v)
-        if mag >= 1e15 || mag < 1e-9 { return String(format: "%.6g", v) }
+        if needsScientific(abs(v)) { return String(format: "%.6g", v) }
         return formatter(maxFractionDigits, plain: false).string(from: NSNumber(value: v)) ?? String(v)
     }
 
-    /// Plain machine-friendly form for the clipboard (no grouping, "." decimal).
     public static func plain(_ v: Double, maxFractionDigits: Int = 10) -> String {
-        let mag = abs(v)
-        if mag != 0 && (mag >= 1e15 || mag < 1e-9) { return String(format: "%.10g", v) }
+        let magnitude = abs(v)
+        if magnitude != 0 && needsScientific(magnitude) { return String(format: "%.10g", v) }
         return formatter(maxFractionDigits, plain: true).string(from: NSNumber(value: v)) ?? String(v)
     }
 
-    /// Money: 2 decimals normally, more for tiny amounts so they don't show as 0.00.
+    private static let centsDigits = 2
+    private static let maxMoneyDigits = 8
+    private static let tinyAmountExtraDigits = 3
+
     public static func moneyDigits(_ v: Double) -> Int {
-        let mag = abs(v)
-        if mag == 0 || mag >= 1 { return 2 }
-        return min(8, max(2, Int((-log10(mag)).rounded(.down)) + 3))
+        let magnitude = abs(v)
+        if magnitude == 0 || magnitude >= 1 { return centsDigits }
+        let leadingZeros = Int((-log10(magnitude)).rounded(.down))
+        return min(maxMoneyDigits, max(centsDigits, leadingZeros + tinyAmountExtraDigits))
     }
 }

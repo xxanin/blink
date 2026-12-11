@@ -1,21 +1,20 @@
 import Carbon.HIToolbox
 
-/// System-wide hotkey via Carbon's RegisterEventHotKey.
-/// Unlike CGEventTap this needs no Accessibility permission.
+// Carbon's RegisterEventHotKey, unlike CGEventTap, needs no Accessibility permission.
 final class Hotkey {
     static let shared = Hotkey()
 
     private var ref: EventHotKeyRef?
     private var handlerInstalled = false
     fileprivate var action: (() -> Void)?
+    private static let signature = OSType(0x424C_4E4B) // 'BLNK'
 
-    /// Returns false if the combo is taken by another app (e.g. Spotlight/Raycast).
     @discardableResult
     func register(_ combo: KeyCombo, action: @escaping () -> Void) -> Bool {
         unregister()
         self.action = action
         installHandlerIfNeeded()
-        let id = EventHotKeyID(signature: OSType(0x424C_4E4B) /* 'BLNK' */, id: 1)
+        let id = EventHotKeyID(signature: Self.signature, id: 1)
         let status = RegisterEventHotKey(combo.keyCode, combo.modifiers, id,
                                          GetApplicationEventTarget(), 0, &ref)
         return status == noErr

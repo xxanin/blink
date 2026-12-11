@@ -1,7 +1,5 @@
 import AppKit
 
-/// Liquid Glass background tuned to look like Spotlight's (see GlassTuning). The outline and shadow
-/// come from the window (see LauncherPanel).
 @available(macOS 26.0, *)
 final class GlassCard: NSView {
     private let glass: NSGlassEffectView
@@ -14,7 +12,7 @@ final class GlassCard: NSView {
         layer?.setValue(true, forKey: GlassTuning.markerKey)
 
         glass.cornerRadius = cornerRadius
-        // Content stays inside the glass (for its vibrancy) but is laid out against the card.
+        // Inside the glass for its vibrancy, laid out against the card.
         let holder = NSView()
         glass.contentView = holder
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -40,8 +38,6 @@ final class GlassCard: NSView {
         }
     }
 
-    /// In dark, content takes the vibrant colors Spotlight uses (opaque greys meant to be added onto the glass,
-    /// see BlendedLabel); light keeps the regular ones until Spotlight's light look is measured.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateContentAppearance()
@@ -54,6 +50,7 @@ final class GlassCard: NSView {
 
     private func updateContentAppearance() {
         GlassTuning.needsRetune = true
+        // Dark takes Spotlight's vibrant greys (see BlendedLabel); light isn't measured yet.
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         glass.contentView?.appearance = dark ? NSAppearance(named: .vibrantDark) : nil
     }

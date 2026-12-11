@@ -1,7 +1,6 @@
 import AppKit
 import BlinkCore
 
-/// "2+2*3" → 8. Shown as the top result; Enter copies it.
 final class CalculatorProvider: Provider {
     func results(for query: String) -> [ResultItem] {
         guard let v = Calculator.evaluateIfExpression(query) else { return [] }
@@ -12,18 +11,17 @@ final class CalculatorProvider: Provider {
             subtitle: query.trimmingCharacters(in: .whitespaces),
             icon: .image(Icons.tile("plus.forwardslash.minus", .systemOrange)),
             actionHint: "Copy",
-            score: 10_000,
+            score: ResultItem.topScore,
             prominent: true,
             perform: { _ in Pasteboard.copy(copied); return .hide }
         )]
     }
 }
 
-/// "100 usd to eur" → 92.31 EUR, using cached daily rates.
 final class CurrencyProvider: Provider {
     private let store = RatesStore.shared
 
-    /// Used to recognise queries before the first rates download completes.
+    // Recognises queries before the first rates download completes.
     private static let commonCodes: Set<String> = [
         "USD", "EUR", "GBP", "JPY", "CNY", "CHF", "CAD", "AUD", "NZD", "SEK", "NOK", "DKK", "PLN",
         "CZK", "HUF", "RUB", "UAH", "TRY", "INR", "KRW", "BRL", "MXN", "ILS", "KZT", "GEL", "AED",
@@ -39,7 +37,7 @@ final class CurrencyProvider: Provider {
         let icon = Icons.tile("dollarsign.arrow.circlepath", .systemGreen)
         guard let value = store.convert(q.amount, from: q.from, to: q.to) else {
             return [ResultItem(title: "Exchange rates not loaded yet", subtitle: "Check your connection",
-                               icon: .image(icon), actionHint: "", score: 10_000,
+                               icon: .image(icon), actionHint: "", score: ResultItem.topScore,
                                perform: { _ in .refresh })]
         }
 
@@ -55,21 +53,19 @@ final class CurrencyProvider: Provider {
             subtitle: subtitle,
             icon: .image(icon),
             actionHint: "Copy",
-            score: 10_000,
+            score: ResultItem.topScore,
             prominent: true,
             perform: { _ in Pasteboard.copy(copied); return .hide }
         )]
     }
 }
 
-/// A few built-in commands so the app is controllable without a menu bar icon.
 final class CommandProvider: Provider {
     var openSettings: () -> Void = {}
 
     private struct Command {
         let title: String
         let keywords: [String]
-        /// Typing exactly this puts the command first (the prefixes: "kill", "k", "f").
         var triggers: [String] = []
         let symbol: String
         let color: NSColor
@@ -77,7 +73,6 @@ final class CommandProvider: Provider {
         let run: () -> ResultItem.Outcome
     }
 
-    // Icons are drawn per result rather than kept here, so they follow light/dark changes.
     private lazy var commands: [Command] = [
         Command(title: "Kill Process", keywords: ["kill", "force quit", "process", "terminate"],
                 triggers: ["kill", "k"], symbol: "xmark.octagon.fill", color: .systemRed, hint: "Choose Process",
@@ -102,25 +97,26 @@ final class CommandProvider: Provider {
                 run: { NSApp.terminate(nil); return .hide }),
     ]
 
+    // Slightly below apps with an equal match.
+    private static let scoreFactor = 0.9
+
     func results(for query: String) -> [ResultItem] {
         guard !query.isEmpty else { return [] }
         return commands.compactMap { c in
             let scores = ([c.title] + c.keywords).compactMap { FuzzyMatcher.score(query, $0) }
             guard let best = scores.max() else { return nil }
-            // Slightly below apps with an equal match, unless the prefix itself was typed.
-            let score = c.triggers.contains(query.lowercased()) ? 10_000 : best * 0.9
+            let score = c.triggers.contains(query.lowercased()) ? ResultItem.topScore : best * Self.scoreFactor
             return ResultItem(title: c.title, subtitle: nil, icon: .image(Icons.tile(c.symbol, c.color)),
                               actionHint: c.hint, score: score, id: c.title, perform: { _ in c.run() })
         }
     }
 }
 
-/// "5 km to mi" → 3.11 mi. Enter copies the number.
 final class UnitProvider: Provider {
     func results(for query: String) -> [ResultItem] {
         guard let q = UnitQuery.parse(query) else { return [] }
         let value = q.result
-        let digits = abs(value) >= 100 ? 2 : abs(value) >= 1 ? 4 : max(4, NumberFormat.moneyDigits(value) + 2)
+        let digits = Self.fractionDigits(value)
         let shown = NumberFormat.display(value, maxFractionDigits: digits)
         let copied = NumberFormat.plain(value, maxFractionDigits: digits)
         return [ResultItem(
@@ -128,14 +124,19 @@ final class UnitProvider: Provider {
             subtitle: "\(NumberFormat.display(q.amount)) \(q.from.label) = \(shown) \(q.to.label)",
             icon: .image(Icons.tile("ruler.fill", .systemBlue)),
             actionHint: "Copy",
-            score: 10_000,
+            score: ResultItem.topScore,
             prominent: true,
             perform: { _ in Pasteboard.copy(copied); return .hide }
         )]
     }
+
+    private static func fractionDigits(_ value: Double) -> Int {
+        if abs(value) >= 100 { return 2 }
+        if abs(value) >= 1 { return 4 }
+        return max(4, NumberFormat.moneyDigits(value) + 2)
+    }
 }
 
-/// "time in tokyo", "15:00 nyc to warsaw". Enter copies the time.
 final class TimeZoneProvider: Provider {
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -168,7 +169,7 @@ final class TimeZoneProvider: Provider {
             subtitle: subtitle,
             icon: .image(Icons.tile("clock.fill", .systemIndigo)),
             actionHint: "Copy",
-            score: 10_000,
+            score: ResultItem.topScore,
             prominent: true,
             perform: { _ in Pasteboard.copy(to); return .hide }
         )]
@@ -185,13 +186,12 @@ final class TimeZoneProvider: Provider {
     }
 
     static func utcOffset(_ tz: TimeZone, at d: Date) -> String {
-        let secs = tz.secondsFromGMT(for: d)
-        let h = abs(secs) / 3600, m = abs(secs) % 3600 / 60
-        return "UTC" + (secs < 0 ? "−" : "+") + String(h) + (m > 0 ? String(format: ":%02d", m) : "")
+        let seconds = tz.secondsFromGMT(for: d)
+        let hours = abs(seconds) / 3600, minutes = abs(seconds) % 3600 / 60
+        return "UTC" + (seconds < 0 ? "−" : "+") + String(hours) + (minutes > 0 ? String(format: ":%02d", minutes) : "")
     }
 }
 
-/// "next friday", "in 3 weeks", "days until christmas". Enter copies the date or the count.
 final class DateProvider: Provider {
     private let fullDay: DateFormatter = {
         let f = DateFormatter()
@@ -240,15 +240,16 @@ final class DateProvider: Provider {
             subtitle: subtitle,
             icon: .image(Icons.tile("calendar", .systemRed)),
             actionHint: "Copy",
-            score: 10_000,
+            score: ResultItem.topScore,
             prominent: true,
             perform: { _ in Pasteboard.copy(copied); return .hide }
         )]
     }
 }
 
-/// A typed web address opens directly instead of going through web search.
 final class WebAddressProvider: Provider {
+    private static let score = 9_000.0
+
     func results(for query: String) -> [ResultItem] {
         guard let url = WebAddress.url(from: query) else { return [] }
         return [ResultItem(
@@ -256,7 +257,7 @@ final class WebAddressProvider: Provider {
             subtitle: url.absoluteString,
             icon: .image(Icons.tile("safari.fill", .systemBlue)),
             actionHint: "Open · ⇧↩ Copy",
-            score: 9_000,
+            score: Self.score,
             perform: { copy in
                 if copy { Pasteboard.copy(url.absoluteString) } else { NSWorkspace.shared.open(url) }
                 return .hide
@@ -265,7 +266,6 @@ final class WebAddressProvider: Provider {
     }
 }
 
-/// "Pick Color": the system magnifier; the clicked color is copied as hex.
 enum ColorPicker {
     private static var sampler: NSColorSampler?
 

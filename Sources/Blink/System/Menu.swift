@@ -1,26 +1,16 @@
 import Foundation
 
-/// `Blink --menu [-p prompt]`: a dmenu-compatible picker for scripts. The command reads options from stdin,
-/// hands them to the running Blink over a Unix socket and prints the chosen line (exit 1 when dismissed).
-/// With no options it asks for text instead and prints what was typed.
-///
-/// Wire format — to Blink: the prompt line, then one option per line, then EOF. Back: the choice, or nothing.
+// Wire format to Blink: the prompt line, then one option per line, then EOF. Back: the choice, or nothing.
 enum Menu {
     static let socketPath = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Blink/menu.sock").path
+    static let exitDismissed: Int32 = 1
+    static let exitNotRunning: Int32 = 2
+    private static let readBufferSize = 65_536
 
-    /// The command-line side. Runs before NSApplication starts, so it's quick and never shows a Dock icon.
+    // Runs before NSApplication starts, so it's quick and never shows a Dock icon.
     static func runClient(_ args: [String]) -> Never {
-        var prompt = ""
-        var i = 0
-        while i < args.count {
-            switch args[i] {
-            case "-p" where i + 1 < args.count: prompt = args[i + 1]; i += 1
-            case "-l", "-fn", "-nb", "-nf", "-sb", "-sf", "-m", "-w": i += 1 // dmenu styling; Blink sizes itself
-            default: break // -i, -b, -f…
-            }
-            i += 1
-        }
+        let prompt = promptArgument(args)
         let input = FileHandle.standardInput.readDataToEndOfFile()
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -32,7 +22,7 @@ enum Menu {
         } == 0
         guard connected else {
             FileHandle.standardError.write(Data("blink: Blink isn't running\n".utf8))
-            exit(2)
+            exit(exitNotRunning)
         }
         var request = Data((prompt.replacingOccurrences(of: "\n", with: " ") + "\n").utf8)
         request.append(input)
@@ -40,9 +30,24 @@ enum Menu {
         shutdown(fd, SHUT_WR)
         let reply = readAll(fd) ?? Data()
         close(fd)
-        guard !reply.isEmpty else { exit(1) }
+        guard !reply.isEmpty else { exit(exitDismissed) }
         FileHandle.standardOutput.write(reply)
         exit(0)
+    }
+
+    // dmenu's styling flags take a value and are skipped; Blink sizes itself.
+    private static func promptArgument(_ args: [String]) -> String {
+        var prompt = ""
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "-p" where i + 1 < args.count: prompt = args[i + 1]; i += 1
+            case "-l", "-fn", "-nb", "-nf", "-sb", "-sf", "-m", "-w": i += 1
+            default: break
+            }
+            i += 1
+        }
+        return prompt
     }
 
     static func address() -> sockaddr_un {
@@ -55,10 +60,9 @@ enum Menu {
         return addr
     }
 
-    /// Reads to EOF; nil on error or timeout.
     static func readAll(_ fd: Int32) -> Data? {
         var data = Data()
-        var buf = [UInt8](repeating: 0, count: 65536)
+        var buf = [UInt8](repeating: 0, count: readBufferSize)
         while true {
             let n = read(fd, &buf, buf.count)
             if n == 0 { return data }
@@ -79,11 +83,11 @@ enum Menu {
     }
 }
 
-/// The Blink side of `Blink --menu`: accepts connections and hands each request to `onRequest` on the main thread.
 final class MenuServer {
-    /// Show `options`; call `reply` once with the chosen line, or nil when dismissed.
     var onRequest: (_ prompt: String, _ options: [String], _ reply: @escaping (String?) -> Void) -> Void = { $2(nil) }
     private var source: DispatchSourceRead?
+    private static let backlog: Int32 = 4
+    private static let clientTimeoutSeconds = 5
 
     func start() {
         let path = Menu.socketPath
@@ -97,7 +101,7 @@ final class MenuServer {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard fd >= 0, bound == 0, listen(fd, 4) == 0 else {
+        guard fd >= 0, bound == 0, listen(fd, Self.backlog) == 0 else {
             if fd >= 0 { close(fd) }
             return
         }
@@ -106,10 +110,10 @@ final class MenuServer {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
             // A script killed mid-menu must not take Blink down with SIGPIPE.
-            var on: Int32 = 1
-            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            var enabled: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
             // A client that never sends EOF times out instead of blocking later requests.
-            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            var timeout = timeval(tv_sec: Self.clientTimeoutSeconds, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let request = Menu.readAll(client) else { close(client); return }

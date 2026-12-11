@@ -1,8 +1,5 @@
 import Foundation
 
-/// Remembers which result you picked for what you typed, so it ranks higher the next time you type that,
-/// or any shorter start of it: pick Telegram from "tel" and "t" and "te" lead to it too.
-/// Picks fade with a two-week half-life, so old habits give way to new ones. Kept in Application Support.
 final class PickHistory {
     static let shared = PickHistory()
 
@@ -11,13 +8,15 @@ final class PickHistory {
         var last: Date
     }
 
-    /// Typed query (lowercased, every prefix of it) → result id → pick.
+    // Every prefix of the typed query, so a pick from "tel" also ranks for "t" and "te".
     private var picks: [String: [String: Pick]] = [:]
     private static let maxPrefix = 12
     private static let maxQueries = 400
     private static let halfLifeDays = 14.0
-    /// Enough to reorder close matches ("te": Terminal vs Telegram), not to beat a clearly better one.
+    // Enough to reorder close matches ("te": Terminal vs Telegram), not to beat a clearly better one.
     private static let maxBonus = 300.0
+    private static let picksForFullBonus = 3.0
+    private static let secondsPerDay = 86_400.0
 
     private let file: URL? = CommandLine.arguments.contains("--selftest")
         ? nil
@@ -33,11 +32,11 @@ final class PickHistory {
     }
 
     func record(_ query: String, id: String) {
-        let q = Self.normalize(query)
-        guard !q.isEmpty else { return }
+        let normalized = Self.normalize(query)
+        guard !normalized.isEmpty else { return }
         let now = Date()
-        for n in 1...min(q.count, Self.maxPrefix) {
-            let key = String(q.prefix(n))
+        for length in 1...min(normalized.count, Self.maxPrefix) {
+            let key = String(normalized.prefix(length))
             var pick = picks[key]?[id] ?? Pick(count: 0, last: now)
             pick.count = decayed(pick, at: now) + 1
             pick.last = now
@@ -50,11 +49,11 @@ final class PickHistory {
     func bonus(_ query: String, id: String) -> Double {
         guard let pick = picks[Self.normalize(query)]?[id] else { return 0 }
         let strength = decayed(pick, at: Date())
-        return Self.maxBonus * min(1, log2(1 + strength) / 3)
+        return Self.maxBonus * min(1, log2(1 + strength) / Self.picksForFullBonus)
     }
 
     private func decayed(_ pick: Pick, at date: Date) -> Double {
-        let days = date.timeIntervalSince(pick.last) / 86400
+        let days = date.timeIntervalSince(pick.last) / Self.secondsPerDay
         return pick.count * pow(0.5, days / Self.halfLifeDays)
     }
 
@@ -62,12 +61,11 @@ final class PickHistory {
         query.lowercased().trimmingCharacters(in: .whitespaces)
     }
 
-    /// Keeps the queries with the most recent picks.
     private func prune() {
         guard picks.count > Self.maxQueries else { return }
-        let ranked = picks.map { ($0.key, $0.value.values.map(\.last).max() ?? .distantPast) }
-            .sorted { $0.1 > $1.1 }
-        for (key, _) in ranked.dropFirst(Self.maxQueries) { picks[key] = nil }
+        let lastPick = picks.mapValues { $0.values.map(\.last).max() ?? .distantPast }
+        let byRecency = lastPick.keys.sorted { lastPick[$0]! > lastPick[$1]! }
+        for key in byRecency.dropFirst(Self.maxQueries) { picks[key] = nil }
     }
 
     private func save() {

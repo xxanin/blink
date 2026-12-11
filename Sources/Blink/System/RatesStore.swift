@@ -1,12 +1,11 @@
 import Foundation
 
-/// Exchange rates (base USD) from open.er-api.com — free, no API key, ~160 currencies,
-/// updated daily. Cached on disk so conversion works instantly and offline.
 final class RatesStore {
     static let shared = RatesStore()
 
     private static let endpoint = URL(string: "https://open.er-api.com/v6/latest/USD")!
     private static let maxAge: TimeInterval = 6 * 3600
+    private static let requestTimeout: TimeInterval = 15
 
     private(set) var rates: [String: Double] = [:]
     private(set) var updated: Date?
@@ -39,14 +38,14 @@ final class RatesStore {
     }
 
     func convert(_ amount: Double, from: String, to: String) -> Double? {
-        guard let f = rates[from], let t = rates[to], f > 0 else { return nil }
-        return amount / f * t
+        guard let fromRate = rates[from], let toRate = rates[to], fromRate > 0 else { return nil }
+        return amount / fromRate * toRate
     }
 
     private func fetch() {
         guard !fetching else { return }
         fetching = true
-        var req = URLRequest(url: Self.endpoint, timeoutInterval: 15)
+        var req = URLRequest(url: Self.endpoint, timeoutInterval: Self.requestTimeout)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             DispatchQueue.main.async {
@@ -60,10 +59,10 @@ final class RatesStore {
 
     @discardableResult
     private func apply(_ data: Data) -> Bool {
-        guard let r = try? JSONDecoder().decode(Response.self, from: data),
-              r.result == "success", !r.rates.isEmpty else { return false }
-        rates = r.rates
-        updated = Date(timeIntervalSince1970: r.time_last_update_unix)
+        guard let response = try? JSONDecoder().decode(Response.self, from: data),
+              response.result == "success", !response.rates.isEmpty else { return false }
+        rates = response.rates
+        updated = Date(timeIntervalSince1970: response.time_last_update_unix)
         return true
     }
 }

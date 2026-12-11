@@ -1,17 +1,20 @@
 import Carbon
 
-/// Switches the keyboard layout while the panel is up and puts the previous one back on hide.
 enum InputSource {
-    /// Enabled keyboard layouts and input methods as (id, name).
-    static var available: [(id: String, name: String)] {
+    struct Layout {
+        let id: String
+        let name: String
+    }
+
+    static var available: [Layout] {
         let filter = [kTISPropertyInputSourceIsSelectCapable: true] as CFDictionary
         let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] ?? []
-        return list.compactMap { src in
-            guard let category = string(src, kTISPropertyInputSourceCategory),
+        return list.compactMap { source in
+            guard let category = string(source, kTISPropertyInputSourceCategory),
                   category == (kTISCategoryKeyboardInputSource as String),
-                  let id = string(src, kTISPropertyInputSourceID),
-                  let name = string(src, kTISPropertyLocalizedName) else { return nil }
-            return (id, name)
+                  let id = string(source, kTISPropertyInputSourceID),
+                  let name = string(source, kTISPropertyLocalizedName) else { return nil }
+            return Layout(id: id, name: name)
         }
     }
 
@@ -26,7 +29,7 @@ enum InputSource {
         TISSelectInputSource(target)
     }
 
-    /// Only if the forced layout is still active, so a manual switch inside the panel sticks.
+    // Only while the forced layout is still active, so a manual switch inside the panel sticks.
     static func restore() {
         guard let prev = previous else { return }
         previous = nil
@@ -40,8 +43,8 @@ enum InputSource {
         return list?.first
     }
 
-    private static func string(_ src: TISInputSource, _ key: CFString) -> String? {
-        guard let ptr = TISGetInputSourceProperty(src, key) else { return nil }
+    private static func string(_ source: TISInputSource, _ key: CFString) -> String? {
+        guard let ptr = TISGetInputSourceProperty(source, key) else { return nil }
         return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
     }
 }

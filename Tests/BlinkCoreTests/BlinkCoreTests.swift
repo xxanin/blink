@@ -92,26 +92,26 @@ import Testing
 }
 
 @Suite struct UnitTests {
-    func conv(_ s: String) -> (Double, String)? {
+    func conv(_ s: String) -> (value: Double, label: String)? {
         UnitQuery.parse(s).map { ($0.result, $0.to.label) }
     }
 
     @Test func conversions() {
-        #expect(abs((conv("5 km to mi")?.0 ?? .nan) - 3.10686) < 1e-4)
-        #expect(abs((conv("100 c to f")?.0 ?? .nan) - 212) < 1e-9)
-        #expect(abs((conv("-40 °C in °F")?.0 ?? .nan) - (-40)) < 1e-9)
-        #expect(abs((conv("180cm in ft")?.0 ?? .nan) - 5.90551) < 1e-4)
-        #expect(abs((conv("5 in to cm")?.0 ?? .nan) - 12.7) < 1e-9)
-        #expect(abs((conv("2 gb mb")?.0 ?? .nan) - 2000) < 1e-9)
-        #expect(abs((conv("3 days to hours")?.0 ?? .nan) - 72) < 1e-9)
-        #expect(abs((conv("1 fl oz to ml")?.0 ?? .nan) - 29.5735) < 1e-3)
-        #expect(abs((conv("2,5 kg to lb")?.0 ?? .nan) - 5.51156) < 1e-4)
+        #expect(abs((conv("5 km to mi")?.value ?? .nan) - 3.10686) < 1e-4)
+        #expect(abs((conv("100 c to f")?.value ?? .nan) - 212) < 1e-9)
+        #expect(abs((conv("-40 °C in °F")?.value ?? .nan) - (-40)) < 1e-9)
+        #expect(abs((conv("180cm in ft")?.value ?? .nan) - 5.90551) < 1e-4)
+        #expect(abs((conv("5 in to cm")?.value ?? .nan) - 12.7) < 1e-9)
+        #expect(abs((conv("2 gb mb")?.value ?? .nan) - 2000) < 1e-9)
+        #expect(abs((conv("3 days to hours")?.value ?? .nan) - 72) < 1e-9)
+        #expect(abs((conv("1 fl oz to ml")?.value ?? .nan) - 29.5735) < 1e-3)
+        #expect(abs((conv("2,5 kg to lb")?.value ?? .nan) - 5.51156) < 1e-4)
     }
 
     @Test func defaultCounterpart() {
-        #expect(conv("10 kg")?.1 == "lb")
-        #expect(conv("5 in")?.1 == "cm")
-        #expect(conv("100 km/h")?.1 == "mph")
+        #expect(conv("10 kg")?.label == "lb")
+        #expect(conv("5 in")?.label == "cm")
+        #expect(conv("100 km/h")?.label == "mph")
     }
 
     @Test func rejects() {
@@ -250,7 +250,6 @@ import Testing
     @Test func segments() {
         let s = "Use this:\n```bash\nlsof -i :8080\n```\nThen kill it."
         #expect(AnswerText.segments(s) == [.text("Use this:"), .code("lsof -i :8080"), .text("Then kill it.")])
-        // Still streaming: unclosed fence is code.
         #expect(AnswerText.segments("```js\nconst a") == [.code("const a")])
     }
 

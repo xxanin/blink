@@ -1,12 +1,8 @@
 import Foundation
 
-/// Natural dates: "next friday", "in 3 weeks", "2 weeks after christmas", "days until dec 25",
-/// "days between jan 1 and mar 3", "today + 100 days". The whole query must parse, so app names
-/// and other inline answers ("3pm london") never match.
+/// The whole query must parse, so app names and other inline answers ("3pm london") never match.
 public enum DateQuery: Equatable {
-    /// A day (or, for "3 hours from now", a moment).
     case date(Date, hasTime: Bool)
-    /// "days until christmas" → 14 days between `from` and `to`, counted in `unit`.
     case span(from: Date, to: Date, unit: Unit)
 
     public enum Unit: String, CaseIterable {
@@ -24,9 +20,9 @@ public enum DateQuery: Equatable {
     }
 
     public static func parse(_ input: String, now: Date = Date(), calendar: Calendar = .current) -> DateQuery? {
-        var p = Parser(tokens: tokenize(input), now: now, cal: calendar)
-        guard !p.tokens.isEmpty, let q = p.query(), p.done else { return nil }
-        return q
+        var parser = Parser(tokens: tokenize(input), now: now, cal: calendar)
+        guard !parser.tokens.isEmpty, let query = parser.query(), parser.done else { return nil }
+        return query
     }
 
     static func tokenize(_ input: String) -> [String] {
@@ -34,20 +30,34 @@ public enum DateQuery: Equatable {
             .replacingOccurrences(of: "’", with: "'")
         for filler in ["what's ", "what is ", "what day is ", "what date is ", "when is ", "how many ", "how long "]
         where s.hasPrefix(filler) { s.removeFirst(filler.count) }
-        // "+"/"-" are words of their own, except inside an ISO date.
+        return s.split(separator: " ").flatMap { isISODate($0) ? [String($0)] : splittingSigns($0) }
+    }
+
+    static func isISODate(_ word: Substring) -> Bool {
+        word.wholeMatch(of: /\d{4}-\d{1,2}-\d{1,2}/) != nil
+    }
+
+    private static func splittingSigns(_ word: Substring) -> [String] {
         var out: [String] = []
-        for word in s.split(separator: " ") {
-            if word.wholeMatch(of: /\d{4}-\d{1,2}-\d{1,2}/) != nil { out.append(String(word)); continue }
-            var cur = ""
-            for ch in word {
-                if ch == "+" || ch == "-" {
-                    if !cur.isEmpty { out.append(cur); cur = "" }
-                    out.append(String(ch))
-                } else { cur.append(ch) }
-            }
-            if !cur.isEmpty { out.append(cur) }
+        var current = ""
+        for ch in word {
+            if ch == "+" || ch == "-" {
+                if !current.isEmpty { out.append(current); current = "" }
+                out.append(String(ch))
+            } else { current.append(ch) }
         }
+        if !current.isEmpty { out.append(current) }
         return out
+    }
+
+    private struct Amount {
+        let count: Int
+        let unit: Unit
+    }
+
+    private struct MonthDay {
+        let month: Int
+        let day: Int
     }
 
     private struct Parser {
@@ -72,7 +82,6 @@ public enum DateQuery: Equatable {
             return t
         }
 
-        /// Runs `body`; on nil the position goes back to where it was.
         mutating func attempt<T>(_ body: (inout Parser) -> T?) -> T? {
             let saved = i
             if let v = body(&self) { return v }
@@ -81,17 +90,12 @@ public enum DateQuery: Equatable {
         }
 
         mutating func query() -> DateQuery? {
-            // A lone "now" or short weekday ("sun", "wed") is more likely the start of something else.
-            if tokens.count == 1, tokens[0] == "now" || (Self.weekday(tokens[0]) != nil && tokens[0].count < 6) {
-                return nil
-            }
+            if tokens.count == 1, Self.isLikelyStartOfOtherQuery(tokens[0]) { return nil }
             if let q = attempt({ $0.span() }), done { return q }
             if let q = attempt({ $0.offset() }), done { return q }
             if let d = attempt({ $0.date(future: true) }), done { return .date(d, hasTime: false) }
             return nil
         }
-
-        // MARK: Spans: "days until x", "weeks since x", "days between x and y"
 
         mutating func span() -> DateQuery? {
             guard let unit = unit() else { return nil }
@@ -111,47 +115,44 @@ public enum DateQuery: Equatable {
             return nil
         }
 
-        // MARK: Offsets: "in 3 days", "2 weeks ago", "5 days after christmas", "today + 1 year"
-
         mutating func offset() -> DateQuery? {
             if take("in") != nil {
-                guard let (n, u) = amount() else { return nil }
-                return moved(now, n, u)
+                guard let amount = amount() else { return nil }
+                return moved(now, by: amount.count, amount.unit)
             }
-            if let (n, u) = attempt({ $0.amount() }) {
-                if take("ago") != nil { return moved(now, -n, u) }
-                if take("later") != nil { return moved(now, n, u) }
+            if let amount = attempt({ $0.amount() }) {
+                if take("ago") != nil { return moved(now, by: -amount.count, amount.unit) }
+                if take("later") != nil { return moved(now, by: amount.count, amount.unit) }
                 if take("from", "after") != nil {
-                    if take("now") != nil { return moved(now, n, u) }
-                    guard let d = date(future: true) else { return nil }
-                    return moved(d, n, u)
+                    if take("now") != nil { return moved(now, by: amount.count, amount.unit) }
+                    guard let base = date(future: true) else { return nil }
+                    return moved(base, by: amount.count, amount.unit)
                 }
                 if take("before") != nil {
-                    guard let d = date(future: true) else { return nil }
-                    return moved(d, -n, u)
+                    guard let base = date(future: true) else { return nil }
+                    return moved(base, by: -amount.count, amount.unit)
                 }
                 return nil
             }
             guard let d = date(future: true), let sign = take("+", "-", "plus", "minus"),
-                  let (n, u) = amount() else { return nil }
-            let base = d == today && u.component.isClock ? now : d
-            return moved(base, sign == "+" || sign == "plus" ? n : -n, u)
+                  let amount = amount() else { return nil }
+            let base = d == today && amount.unit.component.isClock ? now : d
+            let isPlus = sign == "+" || sign == "plus"
+            return moved(base, by: isPlus ? amount.count : -amount.count, amount.unit)
         }
 
-        func moved(_ d: Date, _ n: Int, _ u: Unit) -> DateQuery? {
-            // Clock units count from this moment; whole days from the start of a day.
-            let clock = u == .hour || u == .minute
-            guard let r = cal.date(byAdding: u.component, value: n, to: clock ? d : cal.startOfDay(for: d)) else {
-                return nil
-            }
-            return .date(r, hasTime: clock)
+        func moved(_ base: Date, by count: Int, _ unit: Unit) -> DateQuery? {
+            let isClock = unit.component.isClock
+            let start = isClock ? base : cal.startOfDay(for: base)
+            guard let result = cal.date(byAdding: unit.component, value: count, to: start) else { return nil }
+            return .date(result, hasTime: isClock)
         }
 
-        mutating func amount() -> (Int, Unit)? {
-            guard let t = peek, let n = Self.number(t) else { return nil }
+        mutating func amount() -> Amount? {
+            guard let t = peek, let count = Self.number(t) else { return nil }
             i += 1
-            guard let u = unit() else { return nil }
-            return (n, u)
+            guard let unit = unit() else { return nil }
+            return Amount(count: count, unit: unit)
         }
 
         mutating func unit() -> Unit? {
@@ -166,14 +167,14 @@ public enum DateQuery: Equatable {
         static let numberWords = ["a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                                   "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12]
 
+        static let maxAmount = 100_000
+
         static func number(_ t: String) -> Int? {
-            if let n = Int(t), n >= 0, n < 100_000 { return n }
+            if let n = Int(t), n >= 0, n < maxAmount { return n }
             return numberWords[t]
         }
 
-        // MARK: Dates
-
-        /// A day. `future` picks the year for "dec 25" and the side for a bare weekday.
+        /// `future` picks the year for "dec 25" and the direction of a bare weekday.
         mutating func date(future: Bool) -> Date? {
             guard let t = peek else { return nil }
             switch t {
@@ -196,7 +197,7 @@ public enum DateQuery: Equatable {
                 i += 1
                 return nextWeekday(w, after: today, forward: future, includeToday: true)
             }
-            if t.wholeMatch(of: /\d{4}-\d{1,2}-\d{1,2}/) != nil {
+            if DateQuery.isISODate(Substring(t)) {
                 let parts = t.split(separator: "-").compactMap { Int($0) }
                 i += 1
                 return day(parts[0], parts[1], parts[2])
@@ -206,7 +207,7 @@ public enum DateQuery: Equatable {
 
         mutating func relative() -> Date? {
             guard let which = take("next", "last", "this"), let t = peek else { return nil }
-            let step = which == "next" ? 1 : which == "last" ? -1 : 0
+            let step = Self.step(for: which)
             if let w = Self.weekday(t) {
                 i += 1
                 if which == "this" { return nextWeekday(w, after: today, forward: true, includeToday: true) }
@@ -218,7 +219,12 @@ public enum DateQuery: Equatable {
             return cal.date(byAdding: c, value: step, to: today)
         }
 
-        /// "dec 25", "december 25 2026", "25 dec", "25th of december 2026".
+        static func step(for which: String) -> Int {
+            if which == "next" { return 1 }
+            if which == "last" { return -1 }
+            return 0
+        }
+
         mutating func monthDay(future: Bool) -> Date? {
             var month: Int?, dayNum: Int?
             if let t = peek, let m = Self.month(t) {
@@ -236,7 +242,7 @@ public enum DateQuery: Equatable {
                 i += 1
             }
             guard let month, let dayNum else { return nil }
-            if let t = peek, let y = Int(t), (1900...2200).contains(y) {
+            if let t = peek, let y = Int(t), Self.yearRange.contains(y) {
                 i += 1
                 return day(y, month, dayNum)
             }
@@ -245,25 +251,20 @@ public enum DateQuery: Equatable {
 
         mutating func holiday(future: Bool) -> Date? {
             guard let t = peek else { return nil }
-            let fixed: [String: (Int, Int)] = ["christmas": (12, 25), "xmas": (12, 25), "halloween": (10, 31),
-                                               "valentine's": (2, 14), "valentines": (2, 14)]
-            if let (m, d) = fixed[t] {
+            if let holiday = Self.fixedHolidays[t] {
                 i += 1
-                _ = take("day", "eve")
-                if tokens[i - 1] == "eve" { return yearly(m, d - 1, future: future) }
-                return yearly(m, d, future: future)
+                if take("day", "eve") == "eve" { return yearly(holiday.month, holiday.day - 1, future: future) }
+                return yearly(holiday.month, holiday.day, future: future)
             }
             if t == "new" {
                 i += 1
                 guard take("year", "year's", "years") != nil else { return nil }
-                _ = take("day", "eve")
-                if tokens[i - 1] == "eve" { return yearly(12, 31, future: future) }
+                if take("day", "eve") == "eve" { return yearly(12, 31, future: future) }
                 return yearly(1, 1, future: future)
             }
             return nil
         }
 
-        /// The next (or, looking back, the last) `month`/`day`, today included.
         func yearly(_ month: Int, _ d: Int, future: Bool) -> Date? {
             let year = cal.component(.year, from: today)
             guard let this = day(year, month, d) else { return nil }
@@ -284,6 +285,20 @@ public enum DateQuery: Equatable {
             return cal.date(byAdding: .day, value: diff, to: start)
         }
 
+        static let yearRange = 1900...2200
+        static let shortestFullWeekdayName = 6
+
+        static let fixedHolidays: [String: MonthDay] = [
+            "christmas": MonthDay(month: 12, day: 25), "xmas": MonthDay(month: 12, day: 25),
+            "halloween": MonthDay(month: 10, day: 31),
+            "valentine's": MonthDay(month: 2, day: 14), "valentines": MonthDay(month: 2, day: 14),
+        ]
+
+        static func isLikelyStartOfOtherQuery(_ word: String) -> Bool {
+            if word == "now" { return true }
+            return weekday(word) != nil && word.count < shortestFullWeekdayName
+        }
+
         static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
         static let monthNames = ["january", "february", "march", "april", "may", "june", "july", "august",
                                  "september", "october", "november", "december"]
@@ -301,7 +316,6 @@ public enum DateQuery: Equatable {
             return ["tues": 3, "thur": 5, "thurs": 5][t]
         }
 
-        /// "25", "25th", "1st".
         static func dayNumber(_ t: String) -> Int? {
             var s = Substring(t)
             for suffix in ["st", "nd", "rd", "th"] where s.hasSuffix(suffix) { s = s.dropLast(2); break }
@@ -316,7 +330,6 @@ private extension Calendar.Component {
 }
 
 public extension DateQuery {
-    /// "2 weeks, 3 days": whole `unit`s, then the days left over (spans in days: just days).
     static func describe(from: Date, to: Date, unit: Unit, calendar: Calendar = .current) -> (count: Int, text: String) {
         let a = calendar.startOfDay(for: from), b = calendar.startOfDay(for: to)
         let days = calendar.dateComponents([.day], from: a, to: b).day ?? 0

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Recent "?" answers (↑ in an empty search field), kept in Application Support.
-/// Transforms aren't stored — they're usually someone's private text.
+// Transforms aren't stored: they're usually someone's private text.
 final class AnswerHistory {
     static let shared = AnswerHistory()
 
@@ -15,7 +14,7 @@ final class AnswerHistory {
     }
 
     private static let limit = 50
-    private(set) var entries: [Entry] = [] // newest first
+    private(set) var entries: [Entry] = []
 
     private let file: URL? = CommandLine.arguments.contains("--selftest")
         ? FileManager.default.temporaryDirectory.appendingPathComponent("blink-selftest-history.json")
@@ -30,7 +29,6 @@ final class AnswerHistory {
     }
 
     func add(_ entry: Entry) {
-        // Asking the same thing again replaces the older answer.
         entries.removeAll { $0.question.caseInsensitiveCompare(entry.question) == .orderedSame }
         entries.insert(entry, at: 0)
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
