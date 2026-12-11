@@ -13,7 +13,7 @@ STOP      := pkill -x Blink; while pgrep -x Blink >/dev/null; do sleep 0.1; done
 CLT_TESTING_PLUGINS := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 TEST_FLAGS := -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xswiftc -F -Xswiftc $(CLT_FW) -Xlinker -F -Xlinker $(CLT_FW) -Xlinker -rpath -Xlinker $(CLT_FW) -Xswiftc -plugin-path -Xswiftc $(CLT_TESTING_PLUGINS)
 
-.PHONY: all app build test run install uninstall clean icon
+.PHONY: all app build test run install uninstall clean icon dist
 
 all: app
 
@@ -33,6 +33,11 @@ app: build $(ICON)
 	cp $(ICON) $(APP)/Contents/Resources/AppIcon.icns
 	codesign --force --sign "$(SIGN_ID)" --timestamp=none $(APP)
 	@echo "Built $(APP)"
+
+dist: app
+	rm -f build/Blink.zip
+	ditto -c -k --keepParent $(APP) build/Blink.zip
+	@echo "Built build/Blink.zip"
 
 test:
 	swift test $(TEST_FLAGS)

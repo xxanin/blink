@@ -5,14 +5,30 @@ conversions, kills processes, finds files, runs your scripts, and can ask a loca
 
 It's written in Swift and AppKit with no dependencies and builds with just the Command Line Tools.
 
+<!-- screenshot -->
+
 ## Install
+
+Download `Blink.zip` from [Releases](https://github.com/xxanin/blink/releases), unzip it and move `Blink.app` to
+Applications. It isn't notarized, so macOS blocks the first launch: right-click it and choose Open, or run
+`xattr -dr com.apple.quarantine /Applications/Blink.app`.
+
+Or build it yourself:
 
 ```sh
 xcode-select --install   # Command Line Tools, if you don't have them
 make install             # builds and copies Blink.app to ~/Applications
 ```
 
-`make run` builds and launches from `build/`, `make test` runs the tests, `make uninstall` removes it.
+`make run` builds and launches from `build/`, `make test` runs the tests, `make dist` makes `build/Blink.zip`,
+`make uninstall` removes it.
+
+Each build is signed ad hoc, so macOS forgets the Accessibility permission after every rebuild. To keep it, create
+a self-signed code-signing certificate named "Blink Local" (Keychain Access > Certificate Assistant > Create a
+Certificate, type Code Signing); `make` uses it when it exists.
+
+Blink runs on macOS 13 and later. On macOS 26 and later it uses Liquid Glass, tuned to match Spotlight with a few
+private Core Animation values; older systems get a plain blurred panel. Tested on macOS 27.
 
 ## Use
 
