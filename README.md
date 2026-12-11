@@ -71,7 +71,7 @@ I aimed for speed, native look, no dependencies and no extra permissions.
   predictable, and a search takes a few milliseconds at most.
 - **Processes (`k`) and ports (`port`).** Read straight from the kernel
   (sysctl, proc_pidinfo) instead of running `ps` or `lsof`, so they show up
-  instantly. ↩ quits, ⇧↩ force-quits.
+  instantly. Enter quits, Shift+Enter force-quits.
 - **System.** Settings panes open by URL, lock and restart use the same calls
   as the menu bar. Typed addresses like `github.com/x` or `localhost:3000` open
   directly.
